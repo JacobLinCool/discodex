@@ -1,0 +1,49 @@
+{
+    "name": "codex-discord-bot",
+    "version": "0.1.0",
+    "description": "Self-evolving DM-only Discord bot powered by Codex CLI",
+    "type": "module",
+    "scripts": {
+        "start": "tsx src/core/app.ts",
+        "taskboard": "tsx src/task/cli.ts",
+        "typecheck": "tsc --noEmit",
+        "test": "tsx --test tests/**/*.test.ts",
+        "healthcheck": "tsx scripts/healthcheck.ts",
+        "db:inspect": "tsx scripts/db-inspect.ts",
+        "guard:loc": "node scripts/guard-loc.mjs",
+        "validate": "pnpm run typecheck && pnpm test && pnpm run healthcheck && pnpm run guard:loc",
+        "clear:dm": "tsx scripts/clear-bot-dm.ts",
+        "build:taskboard-skill": "tsx scripts/copy-taskboard-artifacts.ts",
+        "build": "tsdown && pnpm run build:taskboard-skill",
+        "format": "prettier --write ."
+    },
+    "keywords": [
+        "discord",
+        "codex",
+        "agent-skills"
+    ],
+    "author": "JacobLinCool <jacoblincool@gmail.com> (https://github.com/JacobLinCool)",
+    "license": "MIT",
+    "packageManager": "pnpm@10.30.1",
+    "dependencies": {
+        "@openai/codex-sdk": "^0.105.0",
+        "better-sqlite3": "^12.6.2",
+        "commander": "^14.0.3",
+        "discord.js": "^14.25.1",
+        "dotenv": "^17.3.1",
+        "eventemitter3": "^5.0.4",
+        "execa": "^9.6.1",
+        "winston": "^3.19.0",
+        "yaml": "^2.8.2",
+        "zod": "^4.3.6"
+    },
+    "devDependencies": {
+        "@types/better-sqlite3": "^7.6.13",
+        "@types/node": "^25.3.0",
+        "prettier": "^3.8.1",
+        "prettier-plugin-organize-imports": "^4.3.0",
+        "tsdown": "^0.20.3",
+        "tsx": "^4.21.0",
+        "typescript": "^5.9.3"
+    }
+}
