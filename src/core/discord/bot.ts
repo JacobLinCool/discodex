@@ -1,6 +1,6 @@
+import { Codex, type Thread, type ThreadOptions } from "@openai/codex-sdk";
 import { ChannelType, Client, GatewayIntentBits, Partials } from "discord.js";
 import path from "node:path";
-import { CodexRunner } from "../codex/codex.js";
 import type { AppConfig } from "../config.js";
 import { createAppLogger } from "../logger.js";
 import { BotStateStore } from "../storage/state.js";
@@ -92,24 +92,42 @@ export function startBot(config: AppConfig) {
     const stateStore = new BotStateStore(config.STATE_DB_PATH);
     const queueCodexRun = createQueueRunner(logger);
 
-    const codexRunner = new CodexRunner(
-        {
-            CODEX_BIN: config.CODEX_BIN,
-            BOT_WORKSPACES: config.BOT_WORKSPACES,
-        },
-        {
-            initialThreadId: stateStore.getCodexThreadState()?.threadId,
-            onThreadIdUpdate: (threadId) =>
-                stateStore.setCodexThreadState(threadId),
-        },
-    );
+    const codex = new Codex({ codexPathOverride: config.CODEX_BIN });
+    const codexThreadOptions: ThreadOptions = {
+        workingDirectory: config.BOT_WORKSPACES,
+        skipGitRepoCheck: true,
+    };
+    let codexThreadId = stateStore.getCodexThreadState()?.threadId;
+    let codexThread: Thread | undefined = codexThreadId
+        ? codex.resumeThread(codexThreadId, codexThreadOptions)
+        : undefined;
 
-    codexRunner.on("stderr", (chunk) => {
-        logger.warn("Codex stderr", { chunk: chunk.trim() });
-    });
-    codexRunner.on("failed", (error) => {
-        logger.error("Codex failed", { error: error.message });
-    });
+    function getCodexThread() {
+        if (codexThread) return codexThread;
+        codexThread = codexThreadId
+            ? codex.resumeThread(codexThreadId, codexThreadOptions)
+            : codex.startThread(codexThreadOptions);
+        return codexThread;
+    }
+
+    async function runCodexPrompt(prompt: string) {
+        try {
+            const thread = getCodexThread();
+            const turn = await thread.run(prompt);
+
+            if (thread.id && thread.id !== codexThreadId) {
+                codexThreadId = thread.id;
+                stateStore.setCodexThreadState(codexThreadId);
+            }
+
+            return turn.finalResponse || "Codex has no output";
+        } catch (error) {
+            const reason = formatError(error).trim();
+            logger.warn("Codex stderr", { chunk: reason });
+            logger.error("Codex failed", { error: reason });
+            throw error instanceof Error ? error : new Error(reason);
+        }
+    }
 
     async function processQueuedMessage(messageId: string) {
         const job = stateStore.getQueuedMessage(messageId);
@@ -159,7 +177,7 @@ export function startBot(config: AppConfig) {
             }
 
             await textChannel.sendTyping();
-            const result = await codexRunner.run(prompt);
+            const result = await runCodexPrompt(prompt);
             const replyMessageIds: string[] = [];
             for (const text of chunkText(result, config.REPLY_CHUNK_SIZE)) {
                 const sent = await textChannel.send(text);
