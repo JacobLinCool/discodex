@@ -138,3 +138,6 @@ dist
 # Bot runtime artifacts
 .data
 .tmp
+
+# Prisma generated client
+src/generated/prisma

@@ -1,19 +1,19 @@
 import { config as loadEnv } from "dotenv";
 import path from "node:path";
 import { z } from "zod";
-import { BotStateStore, type JobStatus } from "../src/core/storage/state.js";
+import { BotStateStore, type RunJobStatus } from "../src/core/storage/state.js";
 
 loadEnv();
 
 const envSchema = z.object({
     STATE_DB_PATH: z
         .string()
-        .default(path.join(process.cwd(), ".data", "codex-state.sqlite")),
+        .default(path.join(process.cwd(), ".data", "discordex-state.sqlite")),
 });
 
 type InspectOptions = {
     dbPath: string;
-    status: JobStatus[];
+    status: RunJobStatus[];
     limit: number;
     json: boolean;
 };
@@ -35,6 +35,7 @@ Options:
         );
         process.exit(0);
     }
+
     const getArg = (name: string, alias?: string) => {
         const idx = argv.findIndex(
             (value) => value === name || (alias && value === alias),
@@ -42,31 +43,35 @@ Options:
         return idx >= 0 ? argv[idx + 1] : undefined;
     };
 
-    const statusArg = getArg("--status", "-s");
-    const allStatuses: JobStatus[] = [
+    const allowedStatuses: RunJobStatus[] = [
         "pending",
         "processing",
         "done",
         "failed",
     ];
+
+    const statusArg = getArg("--status", "-s");
     const parsedStatus =
         statusArg
             ?.split(",")
             .map((item) => item.trim())
-            .filter((item): item is JobStatus =>
-                allStatuses.includes(item as JobStatus),
+            .filter((item): item is RunJobStatus =>
+                allowedStatuses.includes(item as RunJobStatus),
             ) ?? [];
-    const status = parsedStatus.length > 0 ? parsedStatus : allStatuses;
-    const dbArg =
+
+    const dbPath =
         getArg("--db", "-d") ?? envSchema.parse(process.env).STATE_DB_PATH;
-    const limitArg = getArg("--limit", "-l");
-    const limit = limitArg ? Number(limitArg) : 30;
-    const json = argv.includes("--json");
+
+    const limitArg = Number(getArg("--limit", "-l") ?? 30);
+    const limit = Number.isFinite(limitArg)
+        ? Math.max(1, Math.floor(limitArg))
+        : 30;
+
     return {
-        dbPath: dbArg,
-        status,
-        limit: Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 30,
-        json,
+        dbPath,
+        status: parsedStatus.length > 0 ? parsedStatus : allowedStatuses,
+        limit,
+        json: argv.includes("--json"),
     };
 }
 
@@ -74,26 +79,23 @@ function truncate(text: string, max = 120) {
     return text.length > max ? `${text.slice(0, max - 3)}...` : text;
 }
 
-function main() {
+async function main() {
     const options = parseArgs();
     const store = new BotStateStore(options.dbPath);
+
     try {
-        const state = store.getCodexThreadState();
-        const summary = store.getJobStatusSummary();
-        const jobs = store.getJobsByStatuses(options.status, {
+        const summary = await store.getRunJobStatusSummary();
+        const jobs = await store.listRunJobsByStatuses(options.status, {
             limit: options.limit,
         });
-        const recent = store.getRecentJobs(Math.min(options.limit, 20));
 
         if (options.json) {
             console.log(
                 JSON.stringify(
                     {
                         dbPath: options.dbPath,
-                        codexThread: state ?? null,
                         summary,
                         jobs,
-                        recent,
                     },
                     null,
                     2,
@@ -103,35 +105,31 @@ function main() {
         }
 
         console.log(`database: ${options.dbPath}`);
-        console.log(`codex thread: ${state ? state.threadId : "none"}`);
-        if (state) {
-            console.log(
-                `codex last update: ${new Date(state.lastUpdatedAt).toISOString()}`,
-            );
-        }
-
         console.log(
             `summary: pending=${summary.pending}, processing=${summary.processing}, done=${summary.done}, failed=${summary.failed}`,
         );
-        console.log(
-            `jobs (${jobs.length} / status=${options.status.join(",")}):`,
-        );
+        console.log(`jobs (${jobs.length}):`);
+
         for (const job of jobs) {
-            const updated = new Date(job.updatedAt).toISOString();
-            const updatedText = truncate(updated);
             console.log(
-                `${job.id}\t${job.status}\t${job.messageId}\tatt=${job.attemptCount}\t${updatedText}\tchannel=${job.channelId}\tauthor=${job.authorId}`,
-            );
-        }
-        console.log(`recent updates (${recent.length}):`);
-        for (const job of recent) {
-            console.log(
-                `${new Date(job.updatedAt).toISOString()} ${job.status.padEnd(10)} ${job.messageId}`,
+                [
+                    `${job.id}`,
+                    job.status,
+                    `message=${job.messageId}`,
+                    `thread=${job.discordThreadId}`,
+                    `attempt=${job.attemptCount}`,
+                    truncate(new Date(job.updatedAt).toISOString()),
+                    `error=${truncate(job.errorMessage ?? "-")}`,
+                ].join("\t"),
             );
         }
     } finally {
-        store.close();
+        await store.close();
     }
 }
 
-main();
+main().catch((error) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.error(reason);
+    process.exit(1);
+});

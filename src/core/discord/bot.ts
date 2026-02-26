@@ -1,156 +1,378 @@
-import { Codex, type Thread, type ThreadOptions } from "@openai/codex-sdk";
-import { ChannelType, Client, GatewayIntentBits, Partials } from "discord.js";
+import {
+    Codex,
+    type Thread,
+    type ThreadEvent,
+    type Usage,
+} from "@openai/codex-sdk";
+import {
+    Client,
+    GatewayIntentBits,
+    Message,
+    Partials,
+    type AnyThreadChannel,
+    type ChatInputCommandInteraction,
+} from "discord.js";
 import path from "node:path";
+import { DEFAULT_USER_POLICY, type CapabilityKey } from "../access-policy.js";
+import {
+    isApprovalMode,
+    isModelReasoningEffort,
+    isSandboxMode,
+    isWebSearchMode,
+} from "../codex-options.js";
 import type { AppConfig } from "../config.js";
 import { createAppLogger } from "../logger.js";
-import { BotStateStore } from "../storage/state.js";
+import {
+    BotStateStore,
+    type GuildInstallation,
+    type Project,
+    type ProjectThread,
+    type SetThreadSettingsInput,
+    type ThreadSettings,
+    type UserGroupPolicy,
+} from "../storage/state.js";
+import { resolveAccessDecision } from "./access-control.js";
 import {
     buildPromptWithAttachments,
     downloadMessageAttachments,
     type SourceAttachment,
 } from "./attachments.js";
-import { chunkText, createQueueRunner } from "./utils.js";
-
-function formatError(error: unknown) {
-    return error instanceof Error ? error.message : String(error);
-}
-
-type ReplyableTextChannel = {
-    id: string;
-    send: (content: string) => Promise<{ id: string }>;
-    sendTyping: () => Promise<unknown>;
-};
-
-type QueueMessageChannel = ReplyableTextChannel & {
-    messages: {
-        fetch: (messageId: string) => Promise<{
-            id: string;
-            content: string;
-            attachments: {
-                size: number;
-                values: () => IterableIterator<{
-                    id: string;
-                    url: string;
-                    name: string | null;
-                    contentType: string | null;
-                    size: number;
-                }>;
-            };
-        }>;
-    };
-};
-
-function isReplyableTextChannel(
-    channel: unknown,
-): channel is ReplyableTextChannel {
-    return (
-        typeof channel === "object" &&
-        channel !== null &&
-        "send" in channel &&
-        typeof (channel as { send: (value: string) => unknown }).send ===
-            "function" &&
-        "sendTyping" in channel &&
-        typeof (channel as { sendTyping: () => unknown }).sendTyping ===
-            "function" &&
-        "id" in channel &&
-        typeof (channel as { id: string }).id === "string"
-    );
-}
-
-function isQueueMessageChannel(
-    channel: unknown,
-): channel is QueueMessageChannel {
-    return (
-        isReplyableTextChannel(channel) &&
-        "messages" in channel &&
-        typeof (
-            channel as {
-                messages?: { fetch?: (messageId: string) => Promise<unknown> };
-            }
-        ).messages?.fetch === "function"
-    );
-}
-
-function getMessageJobFailureReply(error: string) {
-    return `Codex failed to process your request:\n\`\`\`\n${error}\n\`\`\``;
-}
+import {
+    assertAbsoluteDirectoryPath,
+    createRunProgressState,
+    formatError,
+    getFailureReply,
+    parseWorkspaceOverrideInput,
+    renderRunProgressMessage,
+    renderThreadSettings,
+    resolveThreadOptions,
+    truncateForDiscord,
+    updateRunProgressState,
+    waitMs,
+} from "./bot-helpers.js";
+import {
+    createManagerController,
+    type CapabilityCheckArgs,
+} from "./bot-manager.js";
+import { buildApplicationCommands } from "./commands.js";
+import { chunkText, createKeyedQueueRunner } from "./utils.js";
 
 export function startBot(config: AppConfig) {
     const logger = createAppLogger({
         level: config.LOG_LEVEL,
         logDir: config.LOG_DIR,
-        serviceName: "discord-bot",
+        serviceName: "discordex-bot",
     });
+
     const client = new Client({
         intents: [
-            GatewayIntentBits.DirectMessages,
+            GatewayIntentBits.Guilds,
+            GatewayIntentBits.GuildMessages,
             GatewayIntentBits.MessageContent,
         ],
         partials: [Partials.Channel],
     });
 
     const stateStore = new BotStateStore(config.STATE_DB_PATH);
-    const queueCodexRun = createQueueRunner(logger);
+    const queueByThread = createKeyedQueueRunner(logger);
+    const codex = new Codex({
+        codexPathOverride: config.CODEX_BIN,
+        env: config.CODEX_CLI_ENV,
+    });
+    const unauthorizedNoticeCooldown = new Map<string, number>();
 
-    const codex = new Codex({ codexPathOverride: config.CODEX_BIN });
-    const codexThreadOptions: ThreadOptions = {
-        workingDirectory: config.BOT_WORKSPACES,
-        skipGitRepoCheck: true,
-    };
-    let codexThreadId = stateStore.getCodexThreadState()?.threadId;
-    let codexThread: Thread | undefined = codexThreadId
-        ? codex.resumeThread(codexThreadId, codexThreadOptions)
-        : undefined;
-
-    function getCodexThread() {
-        if (codexThread) return codexThread;
-        codexThread = codexThreadId
-            ? codex.resumeThread(codexThreadId, codexThreadOptions)
-            : codex.startThread(codexThreadOptions);
-        return codexThread;
+    async function getGuildPolicy(guildId: string): Promise<UserGroupPolicy> {
+        const policy = await stateStore.getUserGroupPolicy(guildId);
+        if (policy) return policy;
+        return stateStore.upsertUserGroupPolicy({
+            guildId,
+            updatedBy: "system",
+            ...DEFAULT_USER_POLICY,
+        });
     }
 
-    async function runCodexPrompt(prompt: string) {
-        try {
-            const thread = getCodexThread();
-            const turn = await thread.run(prompt);
+    async function checkCapability(args: CapabilityCheckArgs) {
+        const policy = await getGuildPolicy(args.guild.id);
+        const decision = resolveAccessDecision({
+            capability: args.capability,
+            member: args.member,
+            guildOwnerId: args.guild.ownerId,
+            installation: args.installation,
+            policy,
+        });
 
-            if (thread.id && thread.id !== codexThreadId) {
-                codexThreadId = thread.id;
-                stateStore.setCodexThreadState(codexThreadId);
-            }
-
-            return turn.finalResponse || "Codex has no output";
-        } catch (error) {
-            const reason = formatError(error).trim();
-            logger.warn("Codex stderr", { chunk: reason });
-            logger.error("Codex failed", { error: reason });
-            throw error instanceof Error ? error : new Error(reason);
+        if (!decision.allowed || args.auditAllow) {
+            await stateStore.appendAccessAuditLog({
+                guildId: args.guild.id,
+                actorId: args.actorId,
+                capability: args.capability,
+                allowed: decision.allowed,
+                source: decision.source,
+                context: args.context,
+            });
         }
+
+        return decision;
     }
 
-    async function processQueuedMessage(messageId: string) {
-        const job = stateStore.getQueuedMessage(messageId);
-        if (!job) return;
-        if (job.status === "done") return;
+    async function sendUnauthorizedThreadNotice(args: {
+        message: Message<true>;
+        reason: string;
+        capability: CapabilityKey;
+    }) {
+        const key = `${args.message.channelId}:${args.message.author.id}:${args.capability}`;
+        const now = Date.now();
+        const last = unauthorizedNoticeCooldown.get(key) ?? 0;
+        if (now - last < config.DISCORD_UNAUTHORIZED_NOTICE_COOLDOWN_MS) {
+            return;
+        }
+        unauthorizedNoticeCooldown.set(key, now);
 
-        const channelRaw = await client.channels.fetch(job.channelId);
-        if (!isQueueMessageChannel(channelRaw)) {
-            stateStore.markMessageFailed(
+        const reply = await args.message.reply(
+            truncateForDiscord(
+                `No bot permission for \`${args.capability}\`: ${args.reason}`,
+                300,
+            ),
+        );
+
+        setTimeout(() => {
+            reply.delete().catch(() => undefined);
+        }, config.DISCORD_UNAUTHORIZED_NOTICE_DELETE_MS);
+    }
+
+    function createThrottledStatusUpdater(args: {
+        statusMessage: Message;
+        minIntervalMs: number;
+        runJobMessageId: string;
+    }) {
+        let queuedContent: string | null = null;
+        let timer: NodeJS.Timeout | null = null;
+        let inFlight: Promise<void> | null = null;
+        let lastContent = args.statusMessage.content;
+        let lastEditAt = Date.now();
+
+        async function flush() {
+            while (queuedContent !== null) {
+                const nextContent = queuedContent;
+                queuedContent = null;
+
+                if (!nextContent || nextContent === lastContent) {
+                    continue;
+                }
+
+                try {
+                    await args.statusMessage.edit(nextContent);
+                    lastContent = nextContent;
+                    lastEditAt = Date.now();
+                } catch (error) {
+                    logger.warn("Failed to edit progress status message", {
+                        runJobMessageId: args.runJobMessageId,
+                        statusMessageId: args.statusMessage.id,
+                        error: formatError(error),
+                    });
+                }
+            }
+        }
+
+        function schedule() {
+            if (timer || inFlight) return;
+            const waitMs = Math.max(
+                0,
+                args.minIntervalMs - (Date.now() - lastEditAt),
+            );
+
+            timer = setTimeout(() => {
+                timer = null;
+                inFlight = flush().finally(() => {
+                    inFlight = null;
+                    if (queuedContent !== null) {
+                        schedule();
+                    }
+                });
+            }, waitMs);
+        }
+
+        return {
+            update(content: string) {
+                queuedContent = content;
+                schedule();
+            },
+            async flushNow(content?: string) {
+                if (content) {
+                    queuedContent = content;
+                }
+
+                if (timer) {
+                    clearTimeout(timer);
+                    timer = null;
+                }
+
+                if (inFlight) {
+                    await inFlight;
+                }
+
+                await flush();
+            },
+        };
+    }
+
+    async function resolveProjectFromThreadChannel(
+        guildId: string,
+        channel: AnyThreadChannel,
+    ) {
+        if (!channel.parentId) return undefined;
+        const project = await stateStore.getProjectByChannelId(
+            channel.parentId,
+        );
+        if (!project || project.guildId !== guildId) return undefined;
+
+        const ownerId = channel.ownerId ?? client.user?.id ?? "system";
+        const projectThread = await stateStore.ensureProjectThread({
+            discordThreadId: channel.id,
+            guildId,
+            projectId: project.id,
+            parentChannelId: channel.parentId,
+            createdBy: ownerId,
+        });
+
+        return { project, projectThread };
+    }
+
+    async function runCodexInProjectThread(args: {
+        project: Project;
+        projectThread: ProjectThread;
+        prompt: string;
+        settings: ThreadSettings;
+        onEvent?: (event: ThreadEvent) => void;
+    }) {
+        const resolved = resolveThreadOptions({
+            config,
+            project: args.project,
+            settings: args.settings,
+        });
+
+        let codexThread: Thread;
+        if (args.projectThread.codexThreadId) {
+            codexThread = codex.resumeThread(
+                args.projectThread.codexThreadId,
+                resolved.threadOptions,
+            );
+        } else {
+            codexThread = codex.startThread(resolved.threadOptions);
+        }
+
+        const streamedTurn = await codexThread.runStreamed(args.prompt);
+        const agentMessages = new Map<string, string>();
+        let usage: Usage | null = null;
+
+        for await (const event of streamedTurn.events) {
+            args.onEvent?.(event);
+
+            if (
+                (event.type === "item.started" ||
+                    event.type === "item.updated" ||
+                    event.type === "item.completed") &&
+                event.item.type === "agent_message"
+            ) {
+                const text = event.item.text.trim();
+                if (text) {
+                    agentMessages.set(event.item.id, text);
+                }
+            } else if (event.type === "turn.completed") {
+                usage = event.usage;
+            } else if (event.type === "turn.failed") {
+                throw new Error(event.error.message);
+            } else if (event.type === "error") {
+                throw new Error(event.message);
+            }
+        }
+
+        if (
+            codexThread.id &&
+            codexThread.id !== args.projectThread.codexThreadId
+        ) {
+            await stateStore.setProjectThreadCodexThreadId(
+                args.projectThread.discordThreadId,
+                codexThread.id,
+            );
+        }
+
+        const finalResponse =
+            Array.from(agentMessages.values())
+                .map((text) => text.trim())
+                .filter((text) => text.length > 0)
+                .join("\n\n") || "Discordex has no output";
+
+        return {
+            finalResponse,
+            usage,
+        };
+    }
+
+    async function processQueuedRunJob(messageId: string) {
+        const runJob = await stateStore.getRunJobByMessageId(messageId);
+        if (!runJob) return;
+        if (runJob.status === "done") return;
+
+        const channel = await client.channels.fetch(runJob.channelId);
+        if (!channel || !channel.isThread()) {
+            await stateStore.markRunJobFailed(
                 messageId,
-                "Channel not available for text response",
+                "Thread channel not found",
             );
             return;
         }
 
-        stateStore.markMessageProcessing(messageId);
-        const textChannel = channelRaw;
+        const threadChannel = channel;
+        await stateStore.markRunJobProcessing(messageId);
+
         let cleanupDownloadedFiles: (() => Promise<void>) | undefined;
+        const responseMessageIds: string[] = [];
+        const progressState = createRunProgressState();
+        let progressUpdater:
+            | ReturnType<typeof createThrottledStatusUpdater>
+            | undefined;
 
         try {
-            const sourceMessage = await textChannel.messages.fetch(
-                job.messageId,
+            const sourceMessage = await threadChannel.messages.fetch(
+                runJob.messageId,
             );
+            if (sourceMessage.author.bot) {
+                await stateStore.markRunJobDone(messageId, []);
+                return;
+            }
+
+            const context = await resolveProjectFromThreadChannel(
+                runJob.guildId,
+                threadChannel,
+            );
+            if (!context) {
+                throw new Error(
+                    "Thread does not belong to an active project forum channel",
+                );
+            }
+
+            if (context.project.status !== "active") {
+                throw new Error("Project is archived");
+            }
+
+            if (context.projectThread.status === "paused") {
+                throw new Error(
+                    "Thread is paused. Use /thread resume to continue.",
+                );
+            }
+
+            if (context.projectThread.status === "archived") {
+                throw new Error("Thread is archived and cannot be processed.");
+            }
+
+            const settings = await stateStore.getThreadSettings(
+                threadChannel.id,
+            );
+            if (!settings) {
+                throw new Error("Thread settings not found");
+            }
+
             const attachments: SourceAttachment[] = Array.from(
                 sourceMessage.attachments.values(),
             ).map((attachment) => ({
@@ -168,33 +390,123 @@ export function startBot(config: AppConfig) {
                 logger,
             });
             cleanupDownloadedFiles = downloadedAttachments.cleanup;
-            const prompt = buildPromptWithAttachments(
+
+            const promptBody = buildPromptWithAttachments(
                 sourceMessage.content,
                 downloadedAttachments.items,
             );
-            if (!prompt.trim()) {
-                throw new Error("Message content and attachments are empty");
+
+            if (!promptBody.trim()) {
+                await stateStore.markRunJobDone(messageId, []);
+                return;
             }
 
-            await textChannel.sendTyping();
-            const result = await runCodexPrompt(prompt);
-            const replyMessageIds: string[] = [];
-            for (const text of chunkText(result, config.REPLY_CHUNK_SIZE)) {
-                const sent = await textChannel.send(text);
-                replyMessageIds.push(sent.id);
+            const fullPrompt = [
+                `Discord thread metadata: guild=${runJob.guildId}; channel=${runJob.channelId}; thread=${runJob.discordThreadId}; author=${sourceMessage.author.id}`,
+                "",
+                promptBody,
+            ].join("\n");
+
+            if (config.DISCORD_PROGRESS_UPDATES_ENABLED) {
+                const progressMessage = await threadChannel.send(
+                    renderRunProgressMessage({
+                        state: progressState,
+                        status: "running",
+                        updateIntervalMs:
+                            config.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                    }),
+                );
+                responseMessageIds.push(progressMessage.id);
+                progressUpdater = createThrottledStatusUpdater({
+                    statusMessage: progressMessage,
+                    minIntervalMs: config.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                    runJobMessageId: messageId,
+                });
             }
-            stateStore.markMessageDone(messageId, replyMessageIds);
+
+            await threadChannel.sendTyping();
+            const result = await runCodexInProjectThread({
+                project: context.project,
+                projectThread: context.projectThread,
+                prompt: fullPrompt,
+                settings,
+                onEvent: (event) => {
+                    if (!progressUpdater) return;
+                    updateRunProgressState(
+                        progressState,
+                        event,
+                        config.DISCORD_PROGRESS_MAX_RECENT_EVENTS,
+                    );
+                    progressUpdater.update(
+                        renderRunProgressMessage({
+                            state: progressState,
+                            status: "running",
+                            updateIntervalMs:
+                                config.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                        }),
+                    );
+                },
+            });
+
+            progressState.usage = result.usage;
+            if (progressUpdater) {
+                await progressUpdater.flushNow(
+                    renderRunProgressMessage({
+                        state: progressState,
+                        status: "completed",
+                        updateIntervalMs:
+                            config.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                    }),
+                );
+            }
+
+            const responseChunks = chunkText(
+                result.finalResponse,
+                config.REPLY_CHUNK_SIZE,
+            );
+            for (let index = 0; index < responseChunks.length; index += 1) {
+                if (index > 0 && config.DISCORD_REPLY_SEND_INTERVAL_MS > 0) {
+                    await waitMs(config.DISCORD_REPLY_SEND_INTERVAL_MS);
+                }
+
+                const chunk = responseChunks[index];
+                const sent = await threadChannel.send(chunk);
+                responseMessageIds.push(sent.id);
+            }
+
+            await stateStore.markRunJobDone(messageId, responseMessageIds);
+            await stateStore.touchProjectThread(
+                runJob.discordThreadId,
+                Date.now(),
+            );
         } catch (error) {
             const reason = formatError(error);
-            stateStore.markMessageFailed(messageId, reason);
-            await textChannel.send(getMessageJobFailureReply(reason));
-            throw error;
+            progressState.lastError = reason;
+            if (progressUpdater) {
+                await progressUpdater.flushNow(
+                    renderRunProgressMessage({
+                        state: progressState,
+                        status: "failed",
+                        updateIntervalMs:
+                            config.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                    }),
+                );
+            }
+            logger.error("Failed to process run job", {
+                messageId,
+                error: reason,
+            });
+            await stateStore.markRunJobFailed(messageId, reason);
+            const failureMessage = await threadChannel.send(
+                getFailureReply(reason),
+            );
+            responseMessageIds.push(failureMessage.id);
         } finally {
             if (cleanupDownloadedFiles) {
                 try {
                     await cleanupDownloadedFiles();
                 } catch (error) {
-                    logger.warn("Failed to cleanup downloaded attachments", {
+                    logger.warn("Failed to cleanup attachment temp files", {
                         messageId,
                         error: formatError(error),
                     });
@@ -203,55 +515,497 @@ export function startBot(config: AppConfig) {
         }
     }
 
-    async function recoverPendingJobsOnReady() {
-        stateStore.recoverStaleProcessingJobs(config.PROCESSING_STALE_MS);
-        const pendingJobs = stateStore.getJobsByStatuses(["pending"], {
-            limit: 200,
+    async function registerCommands() {
+        if (!client.application) {
+            throw new Error("Discord application is not available");
+        }
+
+        const commands = buildApplicationCommands();
+        await client.application.commands.set(commands);
+        logger.info("Registered slash commands", {
+            count: commands.length,
         });
-        for (const job of pendingJobs) {
-            await queueCodexRun(() => processQueuedMessage(job.messageId));
+    }
+
+    const managerController = createManagerController({
+        codex,
+        config,
+        logger,
+        stateStore,
+        checkCapability,
+        getGuildPolicy,
+    });
+
+    async function handleThreadCommand(
+        interaction: ChatInputCommandInteraction,
+    ) {
+        if (
+            !interaction.inGuild() ||
+            !interaction.guildId ||
+            !interaction.guild
+        ) {
+            await interaction.reply({
+                content: "This command can only be used in guild threads.",
+                ephemeral: true,
+            });
+            return;
+        }
+
+        const installation = await stateStore.getGuildInstallation(
+            interaction.guildId,
+        );
+        if (!installation) {
+            await interaction.reply({
+                content: "Guild is not initialized. Run /init first.",
+                ephemeral: true,
+            });
+            return;
+        }
+
+        const channel = interaction.channel;
+        if (!channel || !channel.isThread()) {
+            await interaction.reply({
+                content: "Use this command inside a project thread.",
+                ephemeral: true,
+            });
+            return;
+        }
+
+        const resolved = await resolveProjectFromThreadChannel(
+            interaction.guildId,
+            channel,
+        );
+        if (!resolved) {
+            await interaction.reply({
+                content:
+                    "This thread is not under a managed Discordex project forum channel.",
+                ephemeral: true,
+            });
+            return;
+        }
+
+        const member = await interaction.guild.members
+            .fetch(interaction.user.id)
+            .catch(() => null);
+
+        const subcommand = interaction.options.getSubcommand();
+        const group = interaction.options.getSubcommandGroup(false);
+
+        const requiredCapability: CapabilityKey | null =
+            group === "settings" && subcommand === "view"
+                ? "thread_settings_view"
+                : group === "settings" && subcommand === "set"
+                  ? "thread_settings_set"
+                  : subcommand === "pause" || subcommand === "resume"
+                    ? "thread_pause_resume"
+                    : subcommand === "reset_context"
+                      ? "thread_reset_context"
+                      : null;
+
+        if (!requiredCapability) {
+            await interaction.reply({
+                content: `Unsupported /thread subcommand: ${subcommand}`,
+                ephemeral: true,
+            });
+            return;
+        }
+
+        const decision = await checkCapability({
+            guild: interaction.guild,
+            installation,
+            member,
+            actorId: interaction.user.id,
+            capability: requiredCapability,
+            context: `thread_command:${subcommand}`,
+            auditAllow: true,
+        });
+        if (!decision.allowed) {
+            await interaction.reply({
+                content: `No bot permission for \`${requiredCapability}\`: ${decision.reason}`,
+                ephemeral: true,
+            });
+            return;
+        }
+
+        if (group === "settings" && subcommand === "view") {
+            const settings = await stateStore.getThreadSettings(channel.id);
+            if (!settings) {
+                await interaction.reply({
+                    content: "Thread settings were not found.",
+                    ephemeral: true,
+                });
+                return;
+            }
+
+            await interaction.reply({
+                content: truncateForDiscord(
+                    renderThreadSettings(settings, resolved.project, config),
+                ),
+                ephemeral: true,
+            });
+            return;
+        }
+
+        if (group === "settings" && subcommand === "set") {
+            const model = interaction.options.getString("model", false);
+            const rawReasoningEffort = interaction.options.getString(
+                "reasoning_effort",
+                false,
+            );
+            const rawApprovalPolicy = interaction.options.getString(
+                "approval_policy",
+                false,
+            );
+            const rawSandboxMode = interaction.options.getString(
+                "sandbox_mode",
+                false,
+            );
+            const rawWebSearchMode = interaction.options.getString(
+                "web_search_mode",
+                false,
+            );
+            const networkAccessEnabled = interaction.options.getBoolean(
+                "network_access_enabled",
+                false,
+            );
+            const workspaceOverrideRaw = interaction.options.getString(
+                "workspace_override_path",
+                false,
+            );
+            const workspaceOverridePath =
+                parseWorkspaceOverrideInput(workspaceOverrideRaw);
+
+            const hasAnyInput =
+                typeof model === "string" ||
+                typeof rawReasoningEffort === "string" ||
+                typeof rawApprovalPolicy === "string" ||
+                typeof rawSandboxMode === "string" ||
+                typeof rawWebSearchMode === "string" ||
+                typeof networkAccessEnabled === "boolean" ||
+                workspaceOverridePath !== undefined;
+
+            if (!hasAnyInput) {
+                await interaction.reply({
+                    content: "Provide at least one setting field to update.",
+                    ephemeral: true,
+                });
+                return;
+            }
+
+            if (workspaceOverridePath && workspaceOverridePath !== null) {
+                try {
+                    assertAbsoluteDirectoryPath(workspaceOverridePath);
+                } catch (error) {
+                    await interaction.reply({
+                        content: `Invalid workspace_override_path: ${formatError(error)}`,
+                        ephemeral: true,
+                    });
+                    return;
+                }
+            }
+
+            const input: SetThreadSettingsInput = {
+                discordThreadId: channel.id,
+                updatedBy: interaction.user.id,
+            };
+
+            if (typeof model === "string") input.model = model;
+            if (typeof rawReasoningEffort === "string") {
+                if (!isModelReasoningEffort(rawReasoningEffort)) {
+                    await interaction.reply({
+                        content: `Invalid reasoning_effort: ${rawReasoningEffort}`,
+                        ephemeral: true,
+                    });
+                    return;
+                }
+                input.reasoningEffort = rawReasoningEffort;
+            }
+            if (typeof rawApprovalPolicy === "string") {
+                if (!isApprovalMode(rawApprovalPolicy)) {
+                    await interaction.reply({
+                        content: `Invalid approval_policy: ${rawApprovalPolicy}`,
+                        ephemeral: true,
+                    });
+                    return;
+                }
+                input.approvalPolicy = rawApprovalPolicy;
+            }
+            if (typeof rawSandboxMode === "string") {
+                if (!isSandboxMode(rawSandboxMode)) {
+                    await interaction.reply({
+                        content: `Invalid sandbox_mode: ${rawSandboxMode}`,
+                        ephemeral: true,
+                    });
+                    return;
+                }
+                input.sandboxMode = rawSandboxMode;
+            }
+            if (typeof rawWebSearchMode === "string") {
+                if (!isWebSearchMode(rawWebSearchMode)) {
+                    await interaction.reply({
+                        content: `Invalid web_search_mode: ${rawWebSearchMode}`,
+                        ephemeral: true,
+                    });
+                    return;
+                }
+                input.webSearchMode = rawWebSearchMode;
+            }
+            if (typeof networkAccessEnabled === "boolean") {
+                input.networkAccessEnabled = networkAccessEnabled;
+            }
+            if (workspaceOverridePath !== undefined) {
+                input.workspaceOverridePath = workspaceOverridePath;
+            }
+
+            const settings = await stateStore.setThreadSettings(input);
+            await interaction.reply({
+                content: truncateForDiscord(
+                    `Thread settings updated.\n\n${renderThreadSettings(
+                        settings,
+                        resolved.project,
+                        config,
+                    )}`,
+                ),
+                ephemeral: true,
+            });
+            return;
+        }
+
+        if (subcommand === "pause") {
+            await stateStore.setProjectThreadStatus(channel.id, "paused");
+            await interaction.reply({
+                content:
+                    "Thread paused. New messages will not trigger Discordex until `/thread resume`.",
+                ephemeral: true,
+            });
+            return;
+        }
+
+        if (subcommand === "resume") {
+            await stateStore.setProjectThreadStatus(channel.id, "active");
+            await interaction.reply({
+                content: "Thread resumed.",
+                ephemeral: true,
+            });
+            return;
+        }
+
+        if (subcommand === "reset_context") {
+            await stateStore.setProjectThreadCodexThreadId(channel.id, null);
+            await interaction.reply({
+                content:
+                    "Thread Discordex context reset. Next message starts a new Discordex thread.",
+                ephemeral: true,
+            });
+            return;
         }
     }
 
-    client.on("messageCreate", async (message) => {
-        if (message.author.bot) return;
-        if (message.channel.type !== ChannelType.DM) return;
-        if (message.author.id !== config.DISCORD_OWNER_ID) return;
+    async function handleSlashCommand(
+        interaction: ChatInputCommandInteraction,
+    ) {
+        switch (interaction.commandName) {
+            case "init":
+                await managerController.handleInitCommand(interaction);
+                break;
+            case "thread":
+                await handleThreadCommand(interaction);
+                break;
+            case "manager":
+                await managerController.handleManagerCommand(interaction);
+                break;
+            case "access":
+                await managerController.handleAccessCommand(interaction);
+                break;
+            default:
+                await interaction.reply({
+                    content: `Unsupported command: ${interaction.commandName}`,
+                    ephemeral: true,
+                });
+        }
+    }
 
-        const prompt = message.content.trim();
-        if (!prompt && message.attachments.size === 0) {
-            await message.reply("請直接輸入要交給 Codex 的內容，或附上檔案。");
+    async function handleProjectThreadMessage(
+        message: Message<true>,
+        installation: GuildInstallation,
+    ) {
+        if (!message.channel.isThread()) return;
+
+        const context = await resolveProjectFromThreadChannel(
+            message.guildId,
+            message.channel,
+        );
+        if (!context) return;
+
+        const permission = await checkCapability({
+            guild: message.guild,
+            installation,
+            member: message.member,
+            actorId: message.author.id,
+            capability: "thread_chat",
+            context: `thread_message:${message.channel.id}`,
+        });
+        if (!permission.allowed) {
+            await sendUnauthorizedThreadNotice({
+                message,
+                reason: permission.reason,
+                capability: "thread_chat",
+            });
             return;
         }
 
-        const job = stateStore.addOrUpdateQueuedMessage({
-            messageId: message.id,
+        if (context.project.status !== "active") {
+            await message.reply(
+                "Project is archived. This thread is read-only.",
+            );
+            return;
+        }
+
+        if (context.projectThread.status === "paused") {
+            await message.reply(
+                "Thread is paused. Use `/thread resume` to continue.",
+            );
+            return;
+        }
+
+        if (context.projectThread.status === "archived") {
+            await message.reply(
+                "Thread is archived and cannot accept new Discordex runs.",
+            );
+            return;
+        }
+
+        if (!message.content.trim() && message.attachments.size === 0) {
+            return;
+        }
+
+        await stateStore.touchProjectThread(message.channel.id, Date.now());
+
+        const runJob = await stateStore.addOrUpdateRunJob({
+            guildId: message.guildId,
             channelId: message.channelId,
+            discordThreadId: message.channel.id,
+            messageId: message.id,
             authorId: message.author.id,
         });
 
-        if (job.status === "done") {
-            await message.reply("這則訊息已經處理完成。");
-            return;
-        }
+        if (runJob.status === "done") return;
 
-        await queueCodexRun(async () => {
-            try {
-                await processQueuedMessage(message.id);
-            } catch (error) {
-                const reason = formatError(error);
-                logger.error("Failed to process queued message", {
-                    messageId: message.id,
-                    error: reason,
-                });
-            }
+        await queueByThread(message.channel.id, async () => {
+            await processQueuedRunJob(message.id);
         });
+    }
+
+    async function recoverPendingJobs() {
+        await stateStore.recoverStaleProcessingJobs(config.PROCESSING_STALE_MS);
+        await stateStore.expireManagerActions();
+
+        const jobs = await stateStore.listRunJobsByStatuses(["pending"], {
+            limit: 200,
+        });
+
+        for (const runJob of jobs) {
+            await queueByThread(runJob.discordThreadId, async () => {
+                await processQueuedRunJob(runJob.messageId);
+            });
+        }
+    }
+
+    client.on("interactionCreate", async (interaction) => {
+        try {
+            if (interaction.isChatInputCommand()) {
+                await handleSlashCommand(interaction);
+                return;
+            }
+
+            if (interaction.isButton()) {
+                await managerController.handleManagerActionButton(interaction);
+            }
+        } catch (error) {
+            const reason = formatError(error);
+            logger.error("Interaction handler failed", {
+                type: interaction.type,
+                error: reason,
+            });
+
+            if (interaction.isRepliable()) {
+                if (interaction.replied || interaction.deferred) {
+                    await interaction.followUp({
+                        content: `Error: ${truncateForDiscord(reason, 1200)}`,
+                        ephemeral: true,
+                    });
+                } else {
+                    await interaction.reply({
+                        content: `Error: ${truncateForDiscord(reason, 1200)}`,
+                        ephemeral: true,
+                    });
+                }
+            }
+        }
+    });
+
+    client.on("threadCreate", async (thread) => {
+        try {
+            if (!thread.guildId) return;
+            if (!thread.parentId) return;
+
+            const project = await stateStore.getProjectByChannelId(
+                thread.parentId,
+            );
+            if (!project || project.guildId !== thread.guildId) return;
+
+            await stateStore.ensureProjectThread({
+                discordThreadId: thread.id,
+                guildId: thread.guildId,
+                projectId: project.id,
+                parentChannelId: thread.parentId,
+                createdBy: thread.ownerId ?? client.user?.id ?? "system",
+            });
+        } catch (error) {
+            logger.error("threadCreate handler failed", {
+                threadId: thread.id,
+                error: formatError(error),
+            });
+        }
+    });
+
+    client.on("messageCreate", async (message) => {
+        try {
+            if (message.author.bot) return;
+            if (!message.inGuild()) return;
+
+            const installation = await stateStore.getGuildInstallation(
+                message.guildId,
+            );
+            if (!installation) return;
+
+            if (message.channelId === installation.managerChannelId) {
+                await managerController.handleManagerMessage(
+                    message,
+                    installation,
+                );
+                return;
+            }
+
+            if (message.channel.isThread()) {
+                await handleProjectThreadMessage(message, installation);
+            }
+        } catch (error) {
+            logger.error("messageCreate handler failed", {
+                messageId: message.id,
+                error: formatError(error),
+            });
+        }
     });
 
     client.once("clientReady", async () => {
         logger.info("Bot ready", { tag: client.user?.tag });
-        logger.info("Loaded bot queue state", stateStore.getJobStatusSummary());
-        await recoverPendingJobsOnReady();
+        await registerCommands();
+        logger.info(
+            "Loaded queue summary",
+            await stateStore.getRunJobStatusSummary(),
+        );
+        await recoverPendingJobs();
     });
 
     client.login(config.DISCORD_TOKEN).catch((error) => {

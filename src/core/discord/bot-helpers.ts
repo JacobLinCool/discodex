@@ -1,0 +1,589 @@
+import {
+    type ApprovalMode,
+    type ModelReasoningEffort,
+    type SandboxMode,
+    type ThreadEvent,
+    type ThreadItem,
+    type ThreadOptions,
+    type Usage,
+    type WebSearchMode,
+} from "@openai/codex-sdk";
+import {
+    PermissionFlagsBits,
+    type ChatInputCommandInteraction,
+} from "discord.js";
+import { existsSync, statSync } from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import {
+    isApprovalMode,
+    isModelReasoningEffort,
+    isSandboxMode,
+    isWebSearchMode,
+} from "../codex-options.js";
+import type { AppConfig } from "../config.js";
+import type { Project, ThreadSettings } from "../storage/state.js";
+import type { ManagerAction } from "./manager-schema.js";
+
+const managerActionIdSchema = z.object({
+    scope: z.literal("manager-action"),
+    decision: z.enum(["confirm", "cancel"]),
+    id: z.coerce.number().int().positive(),
+});
+
+// Utility helpers shared by manager, thread runtime, and slash command handlers.
+export function formatError(error: unknown) {
+    return error instanceof Error ? error.message : String(error);
+}
+
+export function isInteractionAdmin(interaction: ChatInputCommandInteraction) {
+    return (
+        interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+        interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)
+    );
+}
+
+export function slugifyProjectName(name: string) {
+    const normalized = name
+        .toLowerCase()
+        .replace(/[^a-z0-9-\s_]/g, "")
+        .replace(/[\s_]+/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    return normalized.length > 0 ? normalized.slice(0, 96) : "project";
+}
+
+export function assertAbsoluteDirectoryPath(workspacePath: string) {
+    if (!path.isAbsolute(workspacePath)) {
+        throw new Error(`workspace path must be absolute: ${workspacePath}`);
+    }
+    if (!existsSync(workspacePath)) {
+        throw new Error(`workspace path does not exist: ${workspacePath}`);
+    }
+
+    const stat = statSync(workspacePath);
+    if (!stat.isDirectory()) {
+        throw new Error(`workspace path is not a directory: ${workspacePath}`);
+    }
+}
+
+export function asApprovalPolicy(
+    value: string | null | undefined,
+): ApprovalMode | undefined {
+    if (!value || !isApprovalMode(value)) return undefined;
+    return value;
+}
+
+export function asReasoningEffort(
+    value: string | null | undefined,
+): ModelReasoningEffort | undefined {
+    if (!value || !isModelReasoningEffort(value)) return undefined;
+    return value;
+}
+
+export function asSandboxMode(
+    value: string | null | undefined,
+): SandboxMode | undefined {
+    if (!value || !isSandboxMode(value)) return undefined;
+    return value;
+}
+
+export function asWebSearchMode(
+    value: string | null | undefined,
+): WebSearchMode | undefined {
+    if (!value || !isWebSearchMode(value)) return undefined;
+    return value;
+}
+
+export function buildManagerActionCustomId(
+    decision: "confirm" | "cancel",
+    managerActionId: number,
+) {
+    return `manager-action:${decision}:${managerActionId}`;
+}
+
+export function parseManagerActionCustomId(customId: string) {
+    const [scope, decision, id] = customId.split(":");
+    const parsed = managerActionIdSchema.safeParse({ scope, decision, id });
+    if (!parsed.success) return undefined;
+    return parsed.data;
+}
+
+export function summarizeActions(actions: ManagerAction[]) {
+    if (actions.length === 0) return "(empty action list)";
+
+    return actions
+        .map((action, index) => {
+            switch (action.type) {
+                case "create_project":
+                    return `${index + 1}. create project \`${action.project_name}\` at \`${action.workspace_path}\``;
+                case "rename_project":
+                    return `${index + 1}. rename project to \`${action.new_name}\``;
+                case "archive_project":
+                    return `${index + 1}. archive project`;
+                case "restore_project":
+                    return `${index + 1}. restore project`;
+                case "list_projects":
+                    return `${index + 1}. list projects`;
+                case "set_project_defaults":
+                    return `${index + 1}. set project defaults`;
+                case "show_status":
+                    return `${index + 1}. show status`;
+                default:
+                    return `${index + 1}. ${JSON.stringify(action)}`;
+            }
+        })
+        .join("\n");
+}
+
+export function truncateForDiscord(input: string, max = 1800) {
+    if (input.length <= max) return input;
+    return `${input.slice(0, max - 3)}...`;
+}
+
+type RunProgressStatus = "in_progress" | "completed" | "failed" | null;
+
+export type RunProgressState = {
+    startedAtMs: number;
+    eventCount: number;
+    itemsStarted: number;
+    itemsCompleted: number;
+    itemsFailed: number;
+    usage: Usage | null;
+    threadId: string | null;
+    lastError: string | null;
+    itemStates: Map<
+        string,
+        { type: ThreadItem["type"]; status: RunProgressStatus }
+    >;
+    recent: string[];
+};
+
+function formatElapsed(ms: number) {
+    const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    if (minutes === 0) return `${seconds}s`;
+    return `${minutes}m ${seconds}s`;
+}
+
+export function waitMs(ms: number) {
+    return new Promise<void>((resolve) => {
+        setTimeout(resolve, Math.max(0, ms));
+    });
+}
+
+function compactLine(input: string, max = 120) {
+    const normalized = input.replace(/\s+/g, " ").trim();
+    if (normalized.length <= max) return normalized;
+    return `${normalized.slice(0, max - 3)}...`;
+}
+
+function getItemProgressStatus(item: ThreadItem): RunProgressStatus {
+    switch (item.type) {
+        case "command_execution":
+            return item.status;
+        case "mcp_tool_call":
+            return item.status;
+        case "file_change":
+            return item.status;
+        default:
+            return null;
+    }
+}
+
+function describeProgressItemEvent(
+    eventType: "item.started" | "item.completed",
+    item: ThreadItem,
+): string | undefined {
+    if (item.type === "agent_message") {
+        if (eventType === "item.completed") {
+            return "assistant response generated";
+        }
+        return undefined;
+    }
+
+    switch (item.type) {
+        case "command_execution":
+            if (eventType === "item.started") {
+                return `command: ${compactLine(item.command, 90)}`;
+            }
+            return `command exit=${item.exit_code ?? "?"}: ${compactLine(item.command, 72)}`;
+        case "mcp_tool_call":
+            return `${eventType === "item.started" ? "tool start" : "tool done"}: ${item.server}/${item.tool}`;
+        case "web_search":
+            return `web search: ${compactLine(item.query, 90)}`;
+        case "file_change":
+            return `file patch ${item.status}: ${item.changes.length} changes`;
+        case "reasoning":
+            return eventType === "item.completed"
+                ? `reasoning: ${compactLine(item.text, 90)}`
+                : undefined;
+        case "todo_list":
+            return `todo list updated (${item.items.length} items)`;
+        case "error":
+            return `item error: ${compactLine(item.message, 90)}`;
+        default:
+            return undefined;
+    }
+}
+
+function pushRecentProgressLine(
+    state: RunProgressState,
+    line: string | undefined,
+    maxRecentLines: number,
+) {
+    if (!line) return;
+    state.recent.push(line);
+    while (state.recent.length > maxRecentLines) {
+        state.recent.shift();
+    }
+}
+
+export function updateRunProgressState(
+    state: RunProgressState,
+    event: ThreadEvent,
+    maxRecentLines: number,
+) {
+    state.eventCount += 1;
+
+    switch (event.type) {
+        case "thread.started":
+            state.threadId = event.thread_id;
+            pushRecentProgressLine(
+                state,
+                `thread started: ${compactLine(event.thread_id, 36)}`,
+                maxRecentLines,
+            );
+            return;
+        case "turn.started":
+            pushRecentProgressLine(state, "turn started", maxRecentLines);
+            return;
+        case "turn.completed":
+            state.usage = event.usage;
+            pushRecentProgressLine(state, "turn completed", maxRecentLines);
+            return;
+        case "turn.failed":
+            state.lastError = event.error.message;
+            pushRecentProgressLine(
+                state,
+                `turn failed: ${compactLine(event.error.message, 90)}`,
+                maxRecentLines,
+            );
+            return;
+        case "error":
+            state.lastError = event.message;
+            pushRecentProgressLine(
+                state,
+                `stream error: ${compactLine(event.message, 90)}`,
+                maxRecentLines,
+            );
+            return;
+        case "item.started": {
+            state.itemsStarted += 1;
+            state.itemStates.set(event.item.id, {
+                type: event.item.type,
+                status: getItemProgressStatus(event.item) ?? "in_progress",
+            });
+            pushRecentProgressLine(
+                state,
+                describeProgressItemEvent("item.started", event.item),
+                maxRecentLines,
+            );
+            return;
+        }
+        case "item.updated": {
+            const previous = state.itemStates.get(event.item.id);
+            const status =
+                getItemProgressStatus(event.item) ?? previous?.status ?? null;
+            state.itemStates.set(event.item.id, {
+                type: event.item.type,
+                status,
+            });
+            return;
+        }
+        case "item.completed": {
+            state.itemsCompleted += 1;
+            const status = getItemProgressStatus(event.item) ?? "completed";
+            if (status === "failed") {
+                state.itemsFailed += 1;
+            }
+            state.itemStates.set(event.item.id, {
+                type: event.item.type,
+                status,
+            });
+            pushRecentProgressLine(
+                state,
+                describeProgressItemEvent("item.completed", event.item),
+                maxRecentLines,
+            );
+            return;
+        }
+        default:
+            return;
+    }
+}
+
+function summarizeInProgressItems(state: RunProgressState) {
+    const counts = new Map<ThreadItem["type"], number>();
+    for (const item of state.itemStates.values()) {
+        if (item.status !== "in_progress") continue;
+        counts.set(item.type, (counts.get(item.type) ?? 0) + 1);
+    }
+
+    if (counts.size === 0) {
+        return "none";
+    }
+
+    return Array.from(counts.entries())
+        .map(([type, count]) => `${type}:${count}`)
+        .join(", ");
+}
+
+export function renderRunProgressMessage(args: {
+    state: RunProgressState;
+    status: "running" | "completed" | "failed";
+    updateIntervalMs: number;
+}) {
+    const { state } = args;
+    const elapsed = formatElapsed(Date.now() - state.startedAtMs);
+    const header =
+        args.status === "running"
+            ? "Discordex is running..."
+            : args.status === "completed"
+              ? "Discordex run completed."
+              : "Discordex run failed.";
+
+    const lines: string[] = [
+        header,
+        `elapsed: ${elapsed}`,
+        `events: ${state.eventCount} | items started: ${state.itemsStarted} | completed: ${state.itemsCompleted} | failed: ${state.itemsFailed}`,
+        `in progress: ${summarizeInProgressItems(state)}`,
+    ];
+
+    if (state.threadId) {
+        lines.push(`discordex thread: ${state.threadId}`);
+    }
+
+    if (state.usage) {
+        lines.push(
+            `usage: in=${state.usage.input_tokens}, cached=${state.usage.cached_input_tokens}, out=${state.usage.output_tokens}`,
+        );
+    }
+
+    if (state.lastError && args.status === "failed") {
+        lines.push(`error: ${compactLine(state.lastError, 240)}`);
+    }
+
+    if (state.recent.length > 0) {
+        lines.push("", "recent events:");
+        for (const line of state.recent) {
+            lines.push(`- ${line}`);
+        }
+    }
+
+    if (args.status === "running") {
+        lines.push(
+            "",
+            `_updates are throttled to one edit per ${Math.max(
+                1,
+                Math.round(args.updateIntervalMs / 1000),
+            )}s_`,
+        );
+    }
+
+    return truncateForDiscord(lines.join("\n"), 1800);
+}
+
+export function buildManagerPrompt(args: {
+    guildName: string;
+    guildId: string;
+    requesterId: string;
+    requesterDisplayName: string;
+    isAdmin: boolean;
+    inputText: string;
+    projects: Project[];
+}) {
+    const projectLines =
+        args.projects.length === 0
+            ? "(no projects yet)"
+            : args.projects
+                  .map(
+                      (project) =>
+                          `- id=${project.id}; channel_id=${project.channelId}; name=${project.name}; status=${project.status}; workspace=${project.workspacePath}`,
+                  )
+                  .join("\n");
+
+    return [
+        "You are the Discordex manager controller for a Discord guild.",
+        "Return ONLY JSON that matches the provided schema.",
+        "If user intent is unclear, set kind='reply' and fill clarification_question.",
+        "Use kind='propose_actions' only when input is actionable.",
+        "Mutating actions should set requires_confirmation=true.",
+        "Never invent workspace paths.",
+        "For create_project you must include project_name and absolute workspace_path.",
+        "",
+        `Guild: ${args.guildName} (${args.guildId})`,
+        `Requester: ${args.requesterDisplayName} (${args.requesterId})`,
+        `Requester admin: ${args.isAdmin ? "yes" : "no"}`,
+        "",
+        "Projects snapshot:",
+        projectLines,
+        "",
+        "User request:",
+        args.inputText.trim(),
+    ].join("\n");
+}
+
+export function getFailureReply(error: string) {
+    return `Discordex failed to process this thread message:\n\`\`\`\n${error}\n\`\`\``;
+}
+
+export function formatRoleMention(roleId: string) {
+    return `<@&${roleId}>`;
+}
+
+export function createRunProgressState(): RunProgressState {
+    return {
+        startedAtMs: Date.now(),
+        eventCount: 0,
+        itemsStarted: 0,
+        itemsCompleted: 0,
+        itemsFailed: 0,
+        usage: null,
+        threadId: null,
+        lastError: null,
+        itemStates: new Map(),
+        recent: [],
+    };
+}
+
+export function renderThreadSettings(
+    settings: ThreadSettings,
+    project: Project,
+    config: AppConfig,
+) {
+    const effectiveModel =
+        settings.model ??
+        project.defaultModel ??
+        config.DEFAULT_MODEL ??
+        "(unset)";
+    const effectiveReasoning =
+        settings.reasoningEffort ??
+        project.defaultReasoningEffort ??
+        config.DEFAULT_REASONING_EFFORT ??
+        "(unset)";
+    const effectiveApproval =
+        settings.approvalPolicy ??
+        project.defaultApprovalPolicy ??
+        config.DEFAULT_APPROVAL_POLICY ??
+        "(unset)";
+    const effectiveSandbox =
+        settings.sandboxMode ??
+        project.defaultSandboxMode ??
+        config.DEFAULT_SANDBOX_MODE ??
+        "(unset)";
+    const effectiveWebSearch =
+        settings.webSearchMode ??
+        project.defaultWebSearchMode ??
+        config.DEFAULT_WEB_SEARCH_MODE ??
+        "(unset)";
+
+    const effectiveNetworkAccess =
+        settings.networkAccessEnabled ??
+        project.defaultNetworkAccessEnabled ??
+        config.DEFAULT_NETWORK_ACCESS_ENABLED;
+
+    const effectiveWorkspace =
+        settings.workspaceOverridePath ?? project.workspacePath;
+
+    return [
+        "Thread settings:",
+        `- model: ${settings.model ?? "(inherit)"}`,
+        `- reasoning_effort: ${settings.reasoningEffort ?? "(inherit)"}`,
+        `- approval_policy: ${settings.approvalPolicy ?? "(inherit)"}`,
+        `- sandbox_mode: ${settings.sandboxMode ?? "(inherit)"}`,
+        `- web_search_mode: ${settings.webSearchMode ?? "(inherit)"}`,
+        `- network_access_enabled: ${
+            settings.networkAccessEnabled === null
+                ? "(inherit)"
+                : settings.networkAccessEnabled
+                  ? "true"
+                  : "false"
+        }`,
+        `- workspace_override_path: ${settings.workspaceOverridePath ?? "(inherit)"}`,
+        "",
+        "Effective runtime:",
+        `- model: ${effectiveModel}`,
+        `- reasoning_effort: ${effectiveReasoning}`,
+        `- approval_policy: ${effectiveApproval}`,
+        `- sandbox_mode: ${effectiveSandbox}`,
+        `- web_search_mode: ${effectiveWebSearch}`,
+        `- network_access_enabled: ${effectiveNetworkAccess ? "true" : "false"}`,
+        `- workspace_path: ${effectiveWorkspace}`,
+    ].join("\n");
+}
+
+export function resolveThreadOptions(args: {
+    config: AppConfig;
+    project: Project;
+    settings: ThreadSettings;
+}): { workspacePath: string; threadOptions: ThreadOptions } {
+    const workspacePath =
+        args.settings.workspaceOverridePath ?? args.project.workspacePath;
+
+    assertAbsoluteDirectoryPath(workspacePath);
+
+    const threadOptions: ThreadOptions = {
+        workingDirectory: workspacePath,
+        skipGitRepoCheck: true,
+        model:
+            args.settings.model ??
+            args.project.defaultModel ??
+            args.config.DEFAULT_MODEL,
+        modelReasoningEffort: asReasoningEffort(
+            args.settings.reasoningEffort ??
+                args.project.defaultReasoningEffort ??
+                args.config.DEFAULT_REASONING_EFFORT,
+        ),
+        approvalPolicy: asApprovalPolicy(
+            args.settings.approvalPolicy ??
+                args.project.defaultApprovalPolicy ??
+                args.config.DEFAULT_APPROVAL_POLICY,
+        ),
+        sandboxMode: asSandboxMode(
+            args.settings.sandboxMode ??
+                args.project.defaultSandboxMode ??
+                args.config.DEFAULT_SANDBOX_MODE,
+        ),
+        webSearchMode: asWebSearchMode(
+            args.settings.webSearchMode ??
+                args.project.defaultWebSearchMode ??
+                args.config.DEFAULT_WEB_SEARCH_MODE,
+        ),
+        networkAccessEnabled:
+            args.settings.networkAccessEnabled ??
+            args.project.defaultNetworkAccessEnabled ??
+            args.config.DEFAULT_NETWORK_ACCESS_ENABLED,
+    };
+
+    if (args.settings.additionalDirectories.length > 0) {
+        threadOptions.additionalDirectories =
+            args.settings.additionalDirectories;
+    }
+
+    return {
+        workspacePath,
+        threadOptions,
+    };
+}
+
+export function parseWorkspaceOverrideInput(
+    raw: string | null,
+): string | null | undefined {
+    if (raw === null) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (trimmed === "-" || trimmed === "__clear__") return null;
+    return trimmed;
+}

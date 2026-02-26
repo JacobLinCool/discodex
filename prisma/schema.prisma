@@ -1,0 +1,162 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model SchemaMeta {
+  key   String @id @map("key")
+  value String @map("value")
+
+  @@map("schema_meta")
+}
+
+model GuildInstallation {
+  guildId              String  @id @map("guild_id")
+  categoryId           String  @map("category_id")
+  managerChannelId     String  @map("manager_channel_id")
+  managerCodexThreadId String? @map("manager_codex_thread_id")
+  managerDebugEnabled  Boolean @default(false) @map("manager_debug_enabled")
+  adminRoleId          String  @map("admin_role_id")
+  userRoleId           String  @map("user_role_id")
+  createdAt            Int     @map("created_at")
+  updatedAt            Int     @map("updated_at")
+
+  @@map("guild_installations")
+}
+
+model UserGroupPolicy {
+  guildId                 String @id @map("guild_id")
+  allowThreadChat         Boolean @map("allow_thread_chat")
+  allowThreadSettingsView Boolean @map("allow_thread_settings_view")
+  allowThreadSettingsSet  Boolean @map("allow_thread_settings_set")
+  allowThreadPauseResume  Boolean @map("allow_thread_pause_resume")
+  allowThreadResetContext Boolean @map("allow_thread_reset_context")
+  allowManagerUse         Boolean @map("allow_manager_use")
+  allowManagerMutate      Boolean @map("allow_manager_mutate")
+  allowManagerDebugToggle Boolean @map("allow_manager_debug_toggle")
+  updatedBy               String @map("updated_by")
+  updatedAt               Int    @map("updated_at")
+
+  @@map("user_group_policies")
+}
+
+model AccessAuditLog {
+  id         Int    @id @default(autoincrement())
+  guildId    String @map("guild_id")
+  actorId    String @map("actor_id")
+  capability String
+  allowed    Boolean
+  source     String
+  context    String
+  createdAt  Int    @map("created_at")
+
+  @@index([guildId, createdAt], map: "idx_access_audit_logs_guild_created")
+  @@map("access_audit_logs")
+}
+
+model Project {
+  id                          Int     @id @default(autoincrement())
+  guildId                     String  @map("guild_id")
+  channelId                   String  @unique @map("channel_id")
+  name                        String
+  slug                        String
+  workspacePath               String  @map("workspace_path")
+  status                      String
+  defaultModel                String? @map("default_model")
+  defaultReasoningEffort      String? @map("default_reasoning_effort")
+  defaultApprovalPolicy       String? @map("default_approval_policy")
+  defaultSandboxMode          String? @map("default_sandbox_mode")
+  defaultWebSearchMode        String? @map("default_web_search_mode")
+  defaultNetworkAccessEnabled Boolean @default(false) @map("default_network_access_enabled")
+  createdBy                   String  @map("created_by")
+  createdAt                   Int     @map("created_at")
+  updatedAt                   Int     @map("updated_at")
+  archivedAt                  Int?    @map("archived_at")
+
+  projectThreads ProjectThread[]
+
+  @@index([guildId, status], map: "idx_projects_guild_status")
+  @@map("projects")
+}
+
+model ProjectThread {
+  discordThreadId String  @id @map("discord_thread_id")
+  guildId         String  @map("guild_id")
+  projectId       Int     @map("project_id")
+  parentChannelId String  @map("parent_channel_id")
+  codexThreadId   String? @map("codex_thread_id")
+  status          String
+  createdBy       String  @map("created_by")
+  createdAt       Int     @map("created_at")
+  updatedAt       Int     @map("updated_at")
+  lastMessageAt   Int?    @map("last_message_at")
+
+  project       Project        @relation(fields: [projectId], references: [id])
+  threadSetting ThreadSetting?
+  runJobs       RunJob[]
+
+  @@index([projectId, status, updatedAt], map: "idx_project_threads_project_status_updated")
+  @@map("project_threads")
+}
+
+model ThreadSetting {
+  discordThreadId           String   @id @map("discord_thread_id")
+  model                     String?
+  reasoningEffort           String?  @map("reasoning_effort")
+  approvalPolicy            String?  @map("approval_policy")
+  sandboxMode               String?  @map("sandbox_mode")
+  webSearchMode             String?  @map("web_search_mode")
+  networkAccessEnabled      Boolean? @map("network_access_enabled")
+  workspaceOverridePath     String?  @map("workspace_override_path")
+  additionalDirectoriesJson String   @default("[]") @map("additional_directories_json")
+  updatedBy                 String   @map("updated_by")
+  updatedAt                 Int      @map("updated_at")
+
+  projectThread ProjectThread @relation(fields: [discordThreadId], references: [discordThreadId])
+
+  @@map("thread_settings")
+}
+
+model RunJob {
+  id                 Int     @id @default(autoincrement())
+  guildId            String  @map("guild_id")
+  channelId          String  @map("channel_id")
+  discordThreadId    String  @map("discord_thread_id")
+  messageId          String  @unique @map("message_id")
+  authorId           String  @map("author_id")
+  status             String
+  attemptCount       Int     @default(0) @map("attempt_count")
+  responseMessageIds String? @map("response_message_ids")
+  errorMessage       String? @map("error_message")
+  createdAt          Int     @map("created_at")
+  updatedAt          Int     @map("updated_at")
+  startedAt          Int?    @map("started_at")
+  finishedAt         Int?    @map("finished_at")
+
+  projectThread ProjectThread @relation(fields: [discordThreadId], references: [discordThreadId])
+
+  @@index([status, createdAt], map: "idx_run_jobs_status_created")
+  @@map("run_jobs")
+}
+
+model ManagerAction {
+  id                    Int     @id @default(autoincrement())
+  guildId               String  @map("guild_id")
+  requestedBy           String  @map("requested_by")
+  requestMessageId      String  @map("request_message_id")
+  planJson              String  @map("plan_json")
+  status                String
+  confirmationMessageId String? @map("confirmation_message_id")
+  errorMessage          String? @map("error_message")
+  createdAt             Int     @map("created_at")
+  updatedAt             Int     @map("updated_at")
+  expiresAt             Int     @map("expires_at")
+  executedAt            Int?    @map("executed_at")
+
+  @@index([guildId, status, createdAt], map: "idx_manager_actions_guild_status_created")
+  @@map("manager_actions")
+}

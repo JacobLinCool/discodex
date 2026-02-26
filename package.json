@@ -1,32 +1,35 @@
 {
-    "name": "codex-discord-bot",
-    "version": "0.1.0",
-    "description": "Self-evolving DM-only Discord bot powered by Codex CLI",
+    "name": "discordex",
+    "version": "0.3.0",
+    "description": "Discordex Discord bot for guild projects and stateful threads",
     "type": "module",
     "scripts": {
-        "start": "tsx src/core/app.ts",
-        "taskboard": "tsx src/task/cli.ts",
+        "start": "pnpm run prisma:migrate:deploy && tsx src/core/app.ts",
         "typecheck": "tsc --noEmit",
         "test": "tsx --test tests/**/*.test.ts",
         "healthcheck": "tsx scripts/healthcheck.ts",
         "db:inspect": "tsx scripts/db-inspect.ts",
-        "guard:loc": "node scripts/guard-loc.mjs",
-        "validate": "pnpm run typecheck && pnpm test && pnpm run healthcheck && pnpm run guard:loc",
-        "clear:dm": "tsx scripts/clear-bot-dm.ts",
-        "build:taskboard-skill": "tsx scripts/copy-taskboard-artifacts.ts",
-        "build": "tsdown && pnpm run build:taskboard-skill",
+        "prisma:generate": "prisma generate",
+        "prisma:migrate:deploy": "tsx scripts/prisma-migrate-deploy.ts",
+        "prisma:format": "prisma format",
+        "prisma:studio": "prisma studio",
+        "validate": "pnpm run prisma:migrate:deploy && pnpm run prisma:generate && pnpm run typecheck && pnpm run test && pnpm run healthcheck",
+        "build": "pnpm run prisma:generate && tsdown",
         "format": "prettier --write ."
     },
     "keywords": [
         "discord",
-        "codex",
-        "agent-skills"
+        "discordex",
+        "agent",
+        "prisma"
     ],
     "author": "JacobLinCool <jacoblincool@gmail.com> (https://github.com/JacobLinCool)",
     "license": "MIT",
     "packageManager": "pnpm@10.30.1",
     "dependencies": {
         "@openai/codex-sdk": "^0.105.0",
+        "@prisma/adapter-better-sqlite3": "^7.4.1",
+        "@prisma/client": "^7.4.1",
         "better-sqlite3": "^12.6.2",
         "commander": "^14.0.3",
         "discord.js": "^14.25.1",
@@ -37,10 +40,10 @@
         "zod": "^4.3.6"
     },
     "devDependencies": {
-        "@types/better-sqlite3": "^7.6.13",
         "@types/node": "^25.3.0",
         "prettier": "^3.8.1",
         "prettier-plugin-organize-imports": "^4.3.0",
+        "prisma": "^7.4.1",
         "tsdown": "^0.20.3",
         "tsx": "^4.21.0",
         "typescript": "^5.9.3"
