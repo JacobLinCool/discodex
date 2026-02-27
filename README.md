@@ -1,6 +1,12 @@
+<p align="center">
+  <img src="assets/icon.png" alt="Discodex" width="128" />
+</p>
+
 # discodex
 
-Discodex Discord bot for guild servers with project channels and stateful threads.
+Discodex (Discord + Codex) is a Discord bot that brings AI-assisted software development into your team's Discord server. It connects OpenAI's Codex to Discord's collaborative infrastructure, letting your entire team interact with AI development sessions in shared, visible threads.
+
+Instead of each developer running AI tools alone in their terminal, Discodex makes agentic coding a team activity. Every prompt, every response, and every code change happens in Discord threads that any team member can watch, contribute to, or learn from.
 
 ## Core model
 

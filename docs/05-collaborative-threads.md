@@ -8,7 +8,7 @@ The defining feature of Discodex threads is that they are shared spaces. This mi
 
 ### Visibility
 
-In a typical CLI-based AI coding tool, the conversation happens in one developer's terminal. When that developer closes the terminal, the conversation is effectively gone (or buried in local logs). Other team members never see the prompts, the reasoning, or the AI's intermediate steps.
+In a typical CLI-based agentic coding tool, the conversation happens in one developer's terminal. When that developer closes the terminal, the conversation is effectively gone (or buried in local logs). Other team members never see the prompts, the reasoning, or the AI's intermediate steps.
 
 In Discodex, everything happens in Discord. Every prompt is a visible message. Every response is a visible reply. The progress indicator shows what Codex is doing in real time. The completion log is attached as a file. A team member who joins the thread hours later can scroll up and understand the full history of what happened.
 
@@ -66,7 +66,7 @@ Every non-bot message sent in a project thread is treated as a prompt to Codex. 
 
 ### Message Content
 
-You can write anything you would write to an AI coding assistant:
+You can write anything you would write to an agentic coding assistant:
 
 - **Questions:** "What does this function do?" or "Why is this test failing?"
 - **Instructions:** "Add input validation to the signup form" or "Refactor this to use async/await."

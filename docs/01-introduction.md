@@ -2,13 +2,13 @@
 
 ## What is Discodex?
 
-Discodex (Discord + Codex) is a Discord bot that brings AI-assisted software development into your team's Discord server. It connects OpenAI's Codex — a powerful AI coding agent — to Discord's collaborative infrastructure, letting your entire team interact with AI development sessions in shared, visible threads.
+Discodex (Discord + Codex) is a Discord bot that brings AI-assisted software development into your team's Discord server. It connects OpenAI's Codex to Discord's collaborative infrastructure, letting your entire team interact with AI development sessions in shared, visible threads.
 
-Instead of each developer running AI tools alone in their terminal, Discodex makes AI coding a team activity. Every prompt, every response, and every code change happens in Discord threads that any team member can watch, contribute to, or learn from.
+Instead of each developer running AI tools alone in their terminal, Discodex makes agentic coding a team activity. Every prompt, every response, and every code change happens in Discord threads that any team member can watch, contribute to, or learn from.
 
 ## The Problem Discodex Solves
 
-Modern AI coding tools are powerful, but they share a set of limitations that become painful in team environments:
+Modern agentic coding tools are powerful, but they share a set of limitations that become painful in team environments:
 
 **Single-user by design.** Tools like Codex CLI run in one developer's terminal. When a teammate asks "what did the AI do?", the answer requires copying logs, sharing screenshots, or scheduling a screen-share. The AI's work is invisible to everyone except the person who ran the command.
 

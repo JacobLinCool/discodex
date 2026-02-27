@@ -141,3 +141,5 @@ dist
 
 # Prisma generated client
 src/generated/prisma
+
+.DS_Store
