@@ -1,16 +1,12 @@
 import type { ChatInputCommandInteraction } from "discord.js";
+import { execa } from "execa";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { execa } from "execa";
 import type { AccessDecision } from "../access-policy.js";
 import type { CodexProfileRuntime } from "../codex-home.js";
 import type { AppConfig } from "../config.js";
 import { formatError, isNotFoundError } from "../errors.js";
-import type {
-    BotStateStore,
-    GuildInstallation,
-    UserGroupPolicy,
-} from "../storage/state.js";
+import type { BotStateStore } from "../storage/state.js";
 import {
     extractDeviceAuthInfo,
     parseAuthStatusFromRaw,
@@ -22,6 +18,13 @@ import type { CapabilityCheckArgs } from "./bot-manager.js";
 import { resolveGuildCommandContext } from "./interaction-context.js";
 
 const AUTH_LOGIN_TIMEOUT_MS = 16 * 60 * 1000;
+
+export function isAuthCommandEnabled(args: {
+    multiUserEnabled: boolean;
+    useSystemCodexHome: boolean;
+}) {
+    return args.multiUserEnabled || !args.useSystemCodexHome;
+}
 
 function summarizeSingleLine(input: string, max = 200) {
     const normalized = input.replace(/\s+/g, " ").trim();
@@ -76,7 +79,8 @@ export function createAuthCommandHandler(deps: {
         await deps.codexProfileRuntime.buildCodexEnv(profileId, {
             requireAuth: false,
         });
-        const profileHome = deps.codexProfileRuntime.getProfileHomePath(profileId);
+        const profileHome =
+            deps.codexProfileRuntime.getProfileHomePath(profileId);
         const authFilePath = path.join(profileHome, "auth.json");
 
         try {
@@ -175,9 +179,12 @@ export function createAuthCommandHandler(deps: {
         command: string[];
         timeoutMs: number;
     }) {
-        const env = await deps.codexProfileRuntime.buildCodexEnv(args.profileId, {
-            requireAuth: false,
-        });
+        const env = await deps.codexProfileRuntime.buildCodexEnv(
+            args.profileId,
+            {
+                requireAuth: false,
+            },
+        );
         const subprocess = execa(deps.runtimeConfig.CODEX_BIN, args.command, {
             env: {
                 ...env,
@@ -233,9 +240,12 @@ export function createAuthCommandHandler(deps: {
             userCode: string | null;
         }) => void;
     }) {
-        const env = await deps.codexProfileRuntime.buildCodexEnv(args.profileId, {
-            requireAuth: false,
-        });
+        const env = await deps.codexProfileRuntime.buildCodexEnv(
+            args.profileId,
+            {
+                requireAuth: false,
+            },
+        );
         const subprocess = execa(
             deps.runtimeConfig.CODEX_BIN,
             ["login", "--device-auth"],
@@ -322,11 +332,18 @@ export function createAuthCommandHandler(deps: {
         }
         const { guild, installation, member } = context;
 
-        if (!deps.runtimeConfig.DISCODEX_MULTI_USER_ENABLED) {
+        if (
+            !isAuthCommandEnabled({
+                multiUserEnabled:
+                    deps.runtimeConfig.DISCODEX_MULTI_USER_ENABLED,
+                useSystemCodexHome:
+                    deps.runtimeConfig.DISCODEX_USE_SYSTEM_CODEX_HOME,
+            })
+        ) {
             await interaction.reply({
                 content:
-                    "Auth commands require `DISCODEX_MULTI_USER_ENABLED=true`.",
-                ephemeral: true,
+                    "Auth commands are disabled when `DISCODEX_MULTI_USER_ENABLED=false` and `DISCODEX_USE_SYSTEM_CODEX_HOME=true`.",
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -343,7 +360,7 @@ export function createAuthCommandHandler(deps: {
         if (!decision.allowed) {
             await interaction.reply({
                 content: `No bot permission for \`auth_manage_self\`: ${decision.reason}`,
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -358,14 +375,14 @@ export function createAuthCommandHandler(deps: {
                 const authStatus = await readAuthStatus(profileId);
                 await interaction.reply({
                     content: renderAuthStatusMessage(authStatus),
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
             } catch (error) {
                 await interaction.reply({
                     content: truncateForDiscord(
                         `Failed to read auth status: ${formatError(error)}`,
                     ),
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
             }
             return;
@@ -376,7 +393,7 @@ export function createAuthCommandHandler(deps: {
                 await interaction.reply({
                     content:
                         "A login flow is already running for your profile. Wait for it to finish before logout.",
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
                 return;
             }
@@ -404,26 +421,27 @@ export function createAuthCommandHandler(deps: {
 
                 await interaction.reply({
                     content: truncateForDiscord(lines.join("\n"), 1800),
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
             } catch (error) {
                 await interaction.reply({
                     content: truncateForDiscord(
                         `Logout failed: ${formatError(error)}`,
                     ),
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
             }
             return;
         }
 
         if (subcommand === "login") {
-            const force = interaction.options.getBoolean("force", false) ?? false;
+            const force =
+                interaction.options.getBoolean("force", false) ?? false;
             if (deps.activeAuthLoginProfiles.has(profileId)) {
                 await interaction.reply({
                     content:
                         "A login flow is already running for your profile. Wait for it to finish before starting another one.",
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
                 return;
             }
@@ -443,7 +461,7 @@ export function createAuthCommandHandler(deps: {
                                     renderAuthStatusMessage(currentStatus),
                                 ].join("\n"),
                             ),
-                            ephemeral: true,
+                            flags: ["Ephemeral"],
                         });
                         return;
                     }
@@ -452,7 +470,7 @@ export function createAuthCommandHandler(deps: {
                         content: truncateForDiscord(
                             `Failed to read current auth status: ${formatError(error)}`,
                         ),
-                        ephemeral: true,
+                        flags: ["Ephemeral"],
                     });
                     return;
                 }
@@ -539,7 +557,10 @@ export function createAuthCommandHandler(deps: {
                 );
             } catch (error) {
                 await interaction.editReply(
-                    truncateForDiscord(`Login failed: ${formatError(error)}`, 1800),
+                    truncateForDiscord(
+                        `Login failed: ${formatError(error)}`,
+                        1800,
+                    ),
                 );
             } finally {
                 deps.activeAuthLoginProfiles.delete(profileId);
@@ -549,7 +570,7 @@ export function createAuthCommandHandler(deps: {
 
         await interaction.reply({
             content: `Unsupported /auth subcommand: ${subcommand}`,
-            ephemeral: true,
+            flags: ["Ephemeral"],
         });
     };
 }

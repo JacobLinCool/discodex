@@ -244,9 +244,6 @@ pnpm run prisma:migrate:deploy
 
 # Open Prisma Studio to browse the database
 pnpm run prisma:studio
-
-# Inspect database state
-pnpm run db:inspect
 ```
 
 The SQLite database file and all workspace data live under the `.data/` directory by default, making it easy to back up the entire bot state.

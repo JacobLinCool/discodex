@@ -1,10 +1,6 @@
 import type { PrismaClient } from "../../../generated/prisma/client.js";
 import { isRunJobStatus, toDbTimestamp, toRunJob } from "../state-mappers.js";
-import type {
-    AddRunJobInput,
-    RunJob,
-    RunJobStatus,
-} from "../state-types.js";
+import type { AddRunJobInput, RunJob, RunJobStatus } from "../state-types.js";
 
 type EnsureReady = () => Promise<void>;
 

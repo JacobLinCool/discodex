@@ -1,6 +1,6 @@
+import type { ChatInputCommandInteraction } from "discord.js";
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ChatInputCommandInteraction } from "discord.js";
 import { resolveGuildCommandContext } from "../src/core/discord/interaction-context.js";
 
 function createInteraction(overrides?: {
@@ -75,7 +75,7 @@ test("resolveGuildCommandContext replies when not in guild", async () => {
     assert.deepEqual(replies, [
         {
             content: "This command can only be used in a guild.",
-            ephemeral: true,
+            flags: ["Ephemeral"],
         },
     ]);
 });
@@ -94,7 +94,7 @@ test("resolveGuildCommandContext replies when guild is not initialized", async (
     assert.deepEqual(replies, [
         {
             content: "Guild is not initialized. Run /init first.",
-            ephemeral: true,
+            flags: ["Ephemeral"],
         },
     ]);
 });

@@ -1,7 +1,7 @@
+import { execa } from "execa";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
-import { execa } from "execa";
 
 const IDENTIFIER_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,63})$/;
 const MAX_WORKSPACE_ID_ATTEMPTS = 10_000;
@@ -180,16 +180,8 @@ export function createManagedWorkspaceRuntime(
         const repositoryPath = path.resolve(workspacePath, "repository");
         const worktreeRootPath = path.resolve(workspacePath, "worktree");
 
-        ensureInside(
-            resolvedWorkspaceRoot,
-            workspacePath,
-            "workspace path",
-        );
-        ensureInside(
-            resolvedWorkspaceRoot,
-            repositoryPath,
-            "repository path",
-        );
+        ensureInside(resolvedWorkspaceRoot, workspacePath, "workspace path");
+        ensureInside(resolvedWorkspaceRoot, repositoryPath, "repository path");
         ensureInside(
             resolvedWorkspaceRoot,
             worktreeRootPath,
@@ -281,7 +273,9 @@ export function createManagedWorkspaceRuntime(
             }
 
             await assertPathMissing(paths.repositoryPath, "repository path");
-            await mkdir(path.dirname(paths.repositoryPath), { recursive: true });
+            await mkdir(path.dirname(paths.repositoryPath), {
+                recursive: true,
+            });
 
             const command = ["clone"];
             if (args.source.branch?.trim()) {
@@ -341,7 +335,10 @@ export function createManagedWorkspaceRuntime(
             const canonicalPath = await realpath(normalizedPath).catch(
                 () => normalizedPath,
             );
-            const relative = path.relative(canonicalWorktreeRoot, canonicalPath);
+            const relative = path.relative(
+                canonicalWorktreeRoot,
+                canonicalPath,
+            );
             if (
                 !relative ||
                 relative.startsWith("..") ||
@@ -355,7 +352,9 @@ export function createManagedWorkspaceRuntime(
             managed.push({
                 name,
                 path: normalizedPath,
-                branch: entry.branch ? entry.branch.replace(/^refs\/heads\//, "") : null,
+                branch: entry.branch
+                    ? entry.branch.replace(/^refs\/heads\//, "")
+                    : null,
                 head: entry.HEAD ?? null,
             });
         }
@@ -414,14 +413,7 @@ export function createManagedWorkspaceRuntime(
         const startRef = args.startRef?.trim() || "HEAD";
         await execa(
             "git",
-            [
-                "worktree",
-                "add",
-                "-b",
-                branchName,
-                worktreePath,
-                startRef,
-            ],
+            ["worktree", "add", "-b", branchName, worktreePath, startRef],
             {
                 cwd: paths.repositoryPath,
             },

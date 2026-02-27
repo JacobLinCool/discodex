@@ -90,6 +90,7 @@ export function isBotAdminPrincipal(
 
 export function formatUserPolicyForDisplay(policy: UserPolicy): string {
     return CAPABILITY_DEFINITIONS.map(
-        ({ key, policyField }) => `- ${key}: ${policy[policyField] ? "on" : "off"}`,
+        ({ key, policyField }) =>
+            `- ${key}: ${policy[policyField] ? "on" : "off"}`,
     ).join("\n");
 }

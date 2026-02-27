@@ -65,7 +65,7 @@ model Project {
   defaultApprovalPolicy       String? @map("default_approval_policy")
   defaultSandboxMode          String? @map("default_sandbox_mode")
   defaultWebSearchMode        String? @map("default_web_search_mode")
-  defaultNetworkAccessEnabled Boolean @default(false) @map("default_network_access_enabled")
+  defaultNetworkAccessEnabled Boolean @map("default_network_access_enabled")
   createdBy                   String  @map("created_by")
   createdAt                   Int     @map("created_at")
   updatedAt                   Int     @map("updated_at")

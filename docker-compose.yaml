@@ -1,0 +1,17 @@
+services:
+    discodex:
+        build:
+            context: .
+            dockerfile: Dockerfile
+        image: discodex:local
+        restart: unless-stopped
+        env_file:
+            - .env
+        environment:
+            DISCODEX_BOT_WORKSPACE: /app/.data/workspace
+            DISCODEX_WORKSPACE_ROOT: /app/.data/workspaces
+            DISCODEX_STATE_DB_PATH: /app/.data/discodex-state.sqlite
+            DISCODEX_CODEX_HOME_ROOT: /app/.data/codex-home
+            LOG_DIR: /app/.data/logs
+        volumes:
+            - ./.data:/app/.data

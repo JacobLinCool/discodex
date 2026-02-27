@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { execa } from "execa";
 import { createManagedWorkspaceRuntime } from "../src/core/workspace/managed-workspace.js";
 import { commitFile, initRepoWithCommit } from "./helpers/git.js";
 import { withTempDir } from "./helpers/tmp.js";
@@ -30,7 +29,10 @@ test("createRepository supports init mode", async () => {
         });
 
         await runtime.assertGitRepository(paths.repositoryPath);
-        assert.equal(paths.repositoryPath.endsWith(path.join("api", "repository")), true);
+        assert.equal(
+            paths.repositoryPath.endsWith(path.join("api", "repository")),
+            true,
+        );
     });
 });
 
@@ -39,7 +41,9 @@ test("createRepository supports clone mode", async () => {
         const sourceRepo = path.join(root, "source");
         await initRepoWithCommit(sourceRepo);
 
-        const runtime = createManagedWorkspaceRuntime(path.join(root, "managed"));
+        const runtime = createManagedWorkspaceRuntime(
+            path.join(root, "managed"),
+        );
         const paths = await runtime.createRepository({
             workspaceId: "api",
             source: {
@@ -70,7 +74,10 @@ test("create/list/delete worktree lifecycle works in managed workspace", async (
         assert.equal(created.name, "feature-x");
 
         const listed = await runtime.listWorktrees("api");
-        assert.equal(listed.some((entry) => entry.name === "feature-x"), true);
+        assert.equal(
+            listed.some((entry) => entry.name === "feature-x"),
+            true,
+        );
 
         await runtime.deleteWorktree({
             workspaceId: "api",

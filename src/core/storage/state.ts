@@ -9,13 +9,13 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { PrismaClient } from "../../generated/prisma/client.js";
 import type { CapabilityKey } from "../access-policy.js";
-import { toDbTimestamp, toSqliteDatasourceUrl } from "./state-mappers.js";
 import { InstallationRepository } from "./repositories/installation-repository.js";
 import { ManagerActionRepository } from "./repositories/manager-action-repository.js";
 import { PolicyRepository } from "./repositories/policy-repository.js";
 import { ProjectRepository } from "./repositories/project-repository.js";
 import { RunJobRepository } from "./repositories/run-job-repository.js";
 import { ThreadRepository } from "./repositories/thread-repository.js";
+import { toSqliteDatasourceUrl } from "./state-mappers.js";
 import type {
     AddRunJobInput,
     CreateManagerActionInput,
@@ -68,12 +68,18 @@ export class BotStateStore {
             .then(async () => this.assertSchemaReady());
 
         const ensureReady = this.ensureReady.bind(this);
-        this.installations = new InstallationRepository(this.prisma, ensureReady);
+        this.installations = new InstallationRepository(
+            this.prisma,
+            ensureReady,
+        );
         this.policies = new PolicyRepository(this.prisma, ensureReady);
         this.projects = new ProjectRepository(this.prisma, ensureReady);
         this.threads = new ThreadRepository(this.prisma, ensureReady);
         this.runJobs = new RunJobRepository(this.prisma, ensureReady);
-        this.managerActions = new ManagerActionRepository(this.prisma, ensureReady);
+        this.managerActions = new ManagerActionRepository(
+            this.prisma,
+            ensureReady,
+        );
     }
 
     private async ensureReady() {

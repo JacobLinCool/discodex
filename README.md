@@ -5,8 +5,8 @@ Discodex Discord bot for guild servers with project channels and stateful thread
 ## Core model
 
 - One guild installation (`/init`) creates:
-  - a category (default: `discodex-projects`)
-  - a manager text channel (default: `discodex-manager`)
+    - a category (default: `discodex-projects`)
+    - a manager text channel (default: `discodex-manager`)
 - Each project is a forum channel under that category.
 - Each forum post/thread is a persistent Discodex conversation.
 - Thread runtime parameters are stored in SQLite per Discord thread.
@@ -31,19 +31,22 @@ Discodex Discord bot for guild servers with project channels and stateful thread
 
 ## Access model
 
+> [!WARNING]
+> Deploy this bot only for trusted users. Even with container isolation, Codex auth credentials are still accessible to the codex users, and bot-driven runs may expose sensitive files if your runtime/policy settings allow it.
+
 - Exactly two bot groups: `admin` and `user`.
 - No per-user custom permission and no feature-set system.
 - Bot permission does not modify Discord channel/category permission overwrite.
 - Admin is determined by:
-  - guild owner
-  - Discord `Administrator` / `ManageGuild`
-  - mapped `discodex-admin` role
+    - guild owner
+    - Discord `Administrator` / `ManageGuild`
+    - mapped `discodex-admin` role
 - User capabilities are guild-wide policy toggles for the mapped `discodex-user` role.
 - Default user policy after `/init`:
-  - `thread_chat = on`
-  - `thread_settings_view = on`
-  - `auth_manage_self = on`
-  - all others `off`
+    - `thread_chat = on`
+    - `thread_settings_view = on`
+    - `auth_manage_self = on`
+    - all others `off`
 - If user lacks bot permission for `thread_chat`, bot does not enqueue Discodex run and sends a short warning message that auto-deletes.
 
 ## Manager channel behavior
@@ -106,15 +109,15 @@ Optional default Discodex runtime values:
 - Default mode (`DISCODEX_MULTI_USER_ENABLED=false`) always uses the `default` profile.
 - Multi-user mode (`DISCODEX_MULTI_USER_ENABLED=true`) maps profile id to Discord user id.
 - Profile homes:
-  - `default`: `<DISCODEX_CODEX_HOME_ROOT>/default`
-  - `user`: `<DISCODEX_CODEX_HOME_ROOT>/user/<discord-user-id>`
+    - `default`: `<DISCODEX_CODEX_HOME_ROOT>/default`
+    - `user`: `<DISCODEX_CODEX_HOME_ROOT>/user/<discord-user-id>`
 
 System mode matrix:
 
 - `DISCODEX_USE_SYSTEM_CODEX_HOME=true` and multi-user disabled:
-  - Discodex does not pass `CODEX_HOME` to SDK and uses system default Codex home.
+    - Discodex does not pass `CODEX_HOME` to SDK and uses system default Codex home.
 - `DISCODEX_USE_SYSTEM_CODEX_HOME=true` and multi-user enabled:
-  - Discodex still uses profile homes above, and shared entries symlink to system base (`$CODEX_HOME` or `~/.codex`).
+    - Discodex still uses profile homes above, and shared entries symlink to system base (`$CODEX_HOME` or `~/.codex`).
 
 Shared/auth rules:
 
@@ -124,11 +127,13 @@ Shared/auth rules:
 - `user/<id>/auth.json` must be a local file; symlink is rejected as invalid.
 - If user auth file does not exist, Discodex does not create a placeholder file.
 
-Per-user auth commands:
+Auth commands:
 
 - `/auth ...` commands are guild-only and always reply as ephemeral messages.
-- `/auth ...` commands require `DISCODEX_MULTI_USER_ENABLED=true`.
-- `/auth status` reads `user/<id>/auth.json` and decodes `tokens.access_token` payload claims for display (`email`, `chatgpt_plan_type`, token expiry).
+- `/auth ...` commands are enabled when `DISCODEX_MULTI_USER_ENABLED=true` **or** `DISCODEX_USE_SYSTEM_CODEX_HOME=false`.
+- In multi-user mode, `/auth` targets `user/<discord-user-id>/auth.json`.
+- In single-user managed mode (`DISCODEX_MULTI_USER_ENABLED=false`, `DISCODEX_USE_SYSTEM_CODEX_HOME=false`), `/auth` targets `default/auth.json` (shared credential for all users).
+- `/auth` commands are disabled only when `DISCODEX_MULTI_USER_ENABLED=false` and `DISCODEX_USE_SYSTEM_CODEX_HOME=true`.
 
 ## Development
 
@@ -145,6 +150,17 @@ If you are upgrading from an older build that used the internal migration runner
 
 - reset the SQLite database file and then run `pnpm run prisma:migrate:deploy`
 - baseline manually with Prisma migrate resolve before deploy
+
+## Docker
+
+```bash
+cp .env.example .env
+# fill DISCORD_TOKEN in .env
+docker compose up --build -d
+```
+
+- The container runs `prisma migrate deploy` before starting the bot.
+- Persistent runtime state is stored in `./.data` on the host.
 
 ## Prisma
 
@@ -168,7 +184,7 @@ Codex CLI env is whitelist-based. The bot passes a safe env map via `CodexOption
 ## Diagnostics
 
 ```bash
-pnpm run db:inspect
+pnpm run prisma:studio
 ```
 
 ## Notes

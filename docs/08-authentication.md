@@ -18,11 +18,7 @@ Multi-user mode solves these problems by giving each Discord user their own Code
 
 ## Single-User Mode (Default)
 
-Single-user mode is the default (`DISCODEX_MULTI_USER_ENABLED=false`). In this mode:
-
-- All Codex requests use the `default` profile.
-- The `/auth` commands are disabled (they return an error message).
-- Authentication is managed by the server administrator, not by individual users.
+Single-user mode is the default (`DISCODEX_MULTI_USER_ENABLED=false`). In this mode, all Codex requests use the `default` profile.
 
 ### How Single-User Authentication Works
 
@@ -31,13 +27,14 @@ The `default` profile's `auth.json` is a symlink to the base Codex home's `auth.
 **If `DISCODEX_USE_SYSTEM_CODEX_HOME=false` (default):**
 
 - The base Codex home is `<DISCODEX_CODEX_HOME_ROOT>/base/` (default: `.data/codex-home/base/`).
-- You need to place a valid `auth.json` file at `.data/codex-home/base/auth.json`.
-- The simplest way to obtain this file is to run `codex login` on the server and copy the resulting `auth.json` from your Codex home directory (typically `~/.codex/auth.json`).
+- You can authenticate the shared `default` profile with `/auth login` directly in Discord.
+- Or you can place a valid `auth.json` file at `.data/codex-home/base/auth.json` (for example by running `codex login` on the server and copying from `~/.codex/auth.json`).
 
 **If `DISCODEX_USE_SYSTEM_CODEX_HOME=true`:**
 
 - The base Codex home is the system Codex home directory (`$CODEX_HOME` or `~/.codex`).
 - Discodex does not pass `CODEX_HOME` to the SDK, so Codex uses its default home.
+- `/auth` commands are disabled in this mode.
 - You need to ensure the system's Codex home has a valid `auth.json`.
 - This is the simplest setup: just run `codex login` on the server and you're done.
 
@@ -166,7 +163,19 @@ This isolation is a security requirement: Codex authentication tokens are sensit
 
 ## `/auth` Commands
 
-The `/auth` commands are only available when `DISCODEX_MULTI_USER_ENABLED=true`. All `/auth` commands:
+The `/auth` commands are available when either:
+
+- `DISCODEX_MULTI_USER_ENABLED=true`, or
+- `DISCODEX_USE_SYSTEM_CODEX_HOME=false` (managed single-user mode).
+
+`/auth` commands are disabled only when `DISCODEX_MULTI_USER_ENABLED=false` **and** `DISCODEX_USE_SYSTEM_CODEX_HOME=true`.
+
+Profile target:
+
+- Multi-user mode: `/auth` applies to your user profile (`user/<discord-user-id>/auth.json`).
+- Managed single-user mode: `/auth` applies to the shared `default` profile (`default/auth.json`), so changing login affects everyone in the guild.
+
+All `/auth` commands:
 
 - Are guild-only (cannot be used in DMs).
 - Reply as ephemeral messages (only visible to the user who ran the command).
@@ -298,6 +307,12 @@ Authentication tokens are stored as `auth.json` files on the server's filesystem
 - Store the bot's data directory (`.data/`) with appropriate filesystem permissions.
 - Do not expose the `.data/` directory through web servers or shared drives.
 - Consider encrypting the disk if running in a cloud environment.
+
+### Trusted-User Requirement
+
+Discodex is not a credential-isolation boundary. Even when running in Docker, Codex credentials are still readable by the bot process, and bot-driven runs can potentially expose sensitive files depending on your policies and runtime settings.
+
+Only deploy Discodex to trusted teams and trusted Discord roles.
 
 ### Profile Isolation
 

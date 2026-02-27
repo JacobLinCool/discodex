@@ -9,7 +9,6 @@ import {
 import { AttachmentBuilder, type Client } from "discord.js";
 import path from "node:path";
 import type { Logger } from "winston";
-import type { CapabilityKey } from "../access-policy.js";
 import type { CodexProfileRuntime } from "../codex-home.js";
 import type { AppConfig } from "../config.js";
 import { formatError } from "../errors.js";
@@ -311,7 +310,8 @@ export function createRunJobProcessor(deps: {
                         state: progressState,
                         status: "running",
                         updateIntervalMs:
-                            deps.runtimeConfig.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                            deps.runtimeConfig
+                                .DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
                     }),
                 );
                 responseMessageIds.push(progressMessage.id);
@@ -389,7 +389,9 @@ export function createRunJobProcessor(deps: {
                     index > 0 &&
                     deps.runtimeConfig.DISCORD_REPLY_SEND_INTERVAL_MS > 0
                 ) {
-                    await waitMs(deps.runtimeConfig.DISCORD_REPLY_SEND_INTERVAL_MS);
+                    await waitMs(
+                        deps.runtimeConfig.DISCORD_REPLY_SEND_INTERVAL_MS,
+                    );
                 }
 
                 const chunk = responseChunks[index];
@@ -437,17 +439,22 @@ export function createRunJobProcessor(deps: {
                 error: reason,
             });
             await deps.stateStore.markRunJobFailed(messageId, reason);
-            const failureMessage = await threadChannel.send(getFailureReply(reason));
+            const failureMessage = await threadChannel.send(
+                getFailureReply(reason, error),
+            );
             responseMessageIds.push(failureMessage.id);
         } finally {
             if (cleanupDownloadedFiles) {
                 try {
                     await cleanupDownloadedFiles();
                 } catch (error) {
-                    deps.logger.warn("Failed to cleanup attachment temp files", {
-                        messageId,
-                        error: formatError(error),
-                    });
+                    deps.logger.warn(
+                        "Failed to cleanup attachment temp files",
+                        {
+                            messageId,
+                            error: formatError(error),
+                        },
+                    );
                 }
             }
         }

@@ -16,7 +16,8 @@ const DEFAULT_DISCODEX_STATE_DB_PATH = path.join(
     ".data",
     "discodex-state.sqlite",
 );
-const stateDbPath = process.env["DISCODEX_STATE_DB_PATH"] || DEFAULT_DISCODEX_STATE_DB_PATH;
+const stateDbPath =
+    process.env["DISCODEX_STATE_DB_PATH"] || DEFAULT_DISCODEX_STATE_DB_PATH;
 const resolvedStateDbPath = path.resolve(stateDbPath);
 const databaseUrl = process.env["DATABASE_URL"];
 

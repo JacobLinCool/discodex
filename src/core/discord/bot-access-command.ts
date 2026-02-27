@@ -33,7 +33,7 @@ export function createAccessCommandHandler(deps: {
         if (!isAdmin) {
             await interaction.reply({
                 content: "Only discodex admins can manage access policy.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -54,7 +54,7 @@ export function createAccessCommandHandler(deps: {
                         formatUserPolicyForDisplay(policy),
                     ].join("\n"),
                 ),
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -88,7 +88,7 @@ export function createAccessCommandHandler(deps: {
                     groupName === "admin"
                         ? `Admin role mapped to ${formatRoleMention(updated.adminRoleId)}.`
                         : `User role mapped to ${formatRoleMention(updated.userRoleId)}.`,
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -101,7 +101,7 @@ export function createAccessCommandHandler(deps: {
                         formatUserPolicyForDisplay(policy),
                     ].join("\n"),
                 ),
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -116,7 +116,7 @@ export function createAccessCommandHandler(deps: {
             if (!isCapabilityKey(capabilityRaw)) {
                 await interaction.reply({
                     content: `Unsupported capability: ${capabilityRaw}`,
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
                 return;
             }
@@ -148,7 +148,7 @@ export function createAccessCommandHandler(deps: {
                         formatUserPolicyForDisplay(updated),
                     ].join("\n"),
                 ),
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -177,14 +177,14 @@ export function createAccessCommandHandler(deps: {
                         formatUserPolicyForDisplay(updated),
                     ].join("\n"),
                 ),
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
 
         await interaction.reply({
             content: `Unsupported /access target: ${group ?? "root"} ${subcommand}`,
-            ephemeral: true,
+            flags: ["Ephemeral"],
         });
     };
 }

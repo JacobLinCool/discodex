@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import path from "node:path";
 import test from "node:test";
 import type { AppConfig } from "../src/core/config.js";
+import { resolveThreadOptions } from "../src/core/discord/bot-helpers.js";
 import type { Project, ThreadSettings } from "../src/core/storage/state.js";
 import { createManagedWorkspaceRuntime } from "../src/core/workspace/managed-workspace.js";
-import { resolveThreadOptions } from "../src/core/discord/bot-helpers.js";
 import { commitFile } from "./helpers/git.js";
 import { withTempDir } from "./helpers/tmp.js";
 
@@ -70,7 +69,10 @@ test("resolveThreadOptions uses repository path when worktreeName is null", asyn
         });
 
         assert.equal(resolved.workingDirectory, paths.repositoryPath);
-        assert.equal(resolved.threadOptions.workingDirectory, paths.repositoryPath);
+        assert.equal(
+            resolved.threadOptions.workingDirectory,
+            paths.repositoryPath,
+        );
     });
 });
 

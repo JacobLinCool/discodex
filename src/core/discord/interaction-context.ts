@@ -22,7 +22,8 @@ export async function resolveGuildCommandContext(args: {
     const notInGuildMessage =
         args.notInGuildMessage ?? "This command can only be used in a guild.";
     const notInitializedMessage =
-        args.notInitializedMessage ?? "Guild is not initialized. Run /init first.";
+        args.notInitializedMessage ??
+        "Guild is not initialized. Run /init first.";
 
     if (
         !args.interaction.inGuild() ||
@@ -31,7 +32,7 @@ export async function resolveGuildCommandContext(args: {
     ) {
         await args.interaction.reply({
             content: notInGuildMessage,
-            ephemeral: true,
+            flags: ["Ephemeral"],
         });
         return null;
     }
@@ -42,7 +43,7 @@ export async function resolveGuildCommandContext(args: {
     if (!installation) {
         await args.interaction.reply({
             content: notInitializedMessage,
-            ephemeral: true,
+            flags: ["Ephemeral"],
         });
         return null;
     }

@@ -15,6 +15,25 @@ import { isNotFoundError } from "./errors.js";
 export type CodexProfileId = "default" | string;
 export type ProfileKind = "default" | "user";
 
+export class MissingCodexAuthError extends Error {
+    readonly profileId: CodexProfileId;
+    readonly profileKind: ProfileKind;
+    readonly authPath: string;
+
+    constructor(args: {
+        profileId: CodexProfileId;
+        profileKind: ProfileKind;
+        authPath: string;
+        message: string;
+    }) {
+        super(args.message);
+        this.name = "MissingCodexAuthError";
+        this.profileId = args.profileId;
+        this.profileKind = args.profileKind;
+        this.authPath = args.authPath;
+    }
+}
+
 export type CodexProfileRuntimeConfig = {
     CODEX_BIN: string;
     CODEX_CLI_ENV_BASE: Record<string, string>;
@@ -194,12 +213,15 @@ export function createCodexProfileRuntime(
             }
         } catch (error) {
             if (isNotFoundError(error)) {
-                throw new Error(
-                    [
+                throw new MissingCodexAuthError({
+                    profileId: "default",
+                    profileKind: "default",
+                    authPath: resolvedTarget,
+                    message: [
                         `Missing Codex auth file for default profile at ${resolvedTarget}.`,
                         "Provide this auth.json or set DISCODEX_USE_SYSTEM_CODEX_HOME=true.",
                     ].join(" "),
-                );
+                });
             }
             throw error;
         }
@@ -214,12 +236,15 @@ export function createCodexProfileRuntime(
             authStat = await lstat(authPath);
         } catch (error) {
             if (isNotFoundError(error)) {
-                throw new Error(
-                    [
+                throw new MissingCodexAuthError({
+                    profileId,
+                    profileKind: "user",
+                    authPath,
+                    message: [
                         `Missing Codex auth file for user profile ${profileId} at ${authPath}.`,
                         "Each user profile requires a local auth.json file (symlink is not allowed).",
                     ].join(" "),
-                );
+                });
             }
             throw error;
         }

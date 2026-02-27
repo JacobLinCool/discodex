@@ -82,9 +82,10 @@ export const CAPABILITY_VALUES = CAPABILITY_DEFINITIONS.map(
     ({ key }) => key,
 ) as readonly CapabilityKey[];
 
-const capabilityMap = new Map<CapabilityKey, (typeof CAPABILITY_DEFINITIONS)[number]>(
-    CAPABILITY_DEFINITIONS.map((definition) => [definition.key, definition]),
-);
+const capabilityMap = new Map<
+    CapabilityKey,
+    (typeof CAPABILITY_DEFINITIONS)[number]
+>(CAPABILITY_DEFINITIONS.map((definition) => [definition.key, definition]));
 
 function buildDefaultUserPolicy(): UserPolicy {
     const policy = {} as UserPolicy;

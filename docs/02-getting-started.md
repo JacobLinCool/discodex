@@ -12,6 +12,8 @@ Before you begin, make sure you have:
 - **A Discord account** with permissions to create applications and manage a server
 - **OpenAI Codex access** — You need a valid Codex authentication. In single-user mode, this means a working `auth.json` in your Codex home directory. In multi-user mode, each user authenticates via `/auth login`.
 
+> **Security warning:** Deploy Discodex only to trusted users/roles. Docker can reduce host exposure, but Codex authentication data is still accessible to the bot process and can be exposed by bot-driven runs if policies are too permissive.
+
 ## Step 1: Create a Discord Application and Bot
 
 1. Go to the [Discord Developer Portal](https://discord.com/developers/applications).
@@ -103,7 +105,7 @@ The table below lists all environment variables. Only `DISCORD_TOKEN` is require
 
 | Variable                         | Description                                                     | Default |
 | -------------------------------- | --------------------------------------------------------------- | ------- |
-| `DISCODEX_MULTI_USER_ENABLED`    | Enable per-user Codex profiles and `/auth` commands             | `false` |
+| `DISCODEX_MULTI_USER_ENABLED`    | Enable per-user Codex profiles (and per-user `/auth` behavior)  | `false` |
 | `DISCODEX_USE_SYSTEM_CODEX_HOME` | Use the system Codex home directory instead of managed profiles | `false` |
 
 #### Codex Default Settings
@@ -249,7 +251,9 @@ Or, if you need to preserve data, baseline manually with Prisma migrate resolve 
 
 ### Codex authentication issues
 
-In single-user mode, ensure a valid `auth.json` exists in the Codex home directory. In multi-user mode, each user must run `/auth login` — see [Authentication](./08-authentication.md).
+In managed single-user mode (`DISCODEX_MULTI_USER_ENABLED=false`, `DISCODEX_USE_SYSTEM_CODEX_HOME=false`), you can run `/auth login` to authenticate the shared `default` profile.  
+In system-home single-user mode (`DISCODEX_MULTI_USER_ENABLED=false`, `DISCODEX_USE_SYSTEM_CODEX_HOME=true`), run `codex login` on the server instead (the `/auth` commands are disabled).  
+In multi-user mode, each user must run `/auth login` for their own profile — see [Authentication](./08-authentication.md).
 
 ## Next Steps
 

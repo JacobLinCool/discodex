@@ -1,6 +1,6 @@
+import { execa } from "execa";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { execa } from "execa";
 
 export async function commitFile(
     repoPath: string,

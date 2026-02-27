@@ -1,10 +1,10 @@
+import type { ThreadEvent } from "@openai/codex-sdk";
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ThreadEvent } from "@openai/codex-sdk";
 import {
     createRunProgressState,
-    renderRunProgressMessage,
     renderRunProgressLogFile,
+    renderRunProgressMessage,
     updateRunProgressState,
 } from "../src/core/discord/bot-helpers.js";
 
@@ -96,7 +96,10 @@ test("compact progress message summarizes file changes and tool usage", () => {
                 status: "completed",
                 changes: [
                     { path: "src/core/discord/bot.ts", kind: "update" },
-                    { path: "src/core/discord/manager-schema.ts", kind: "update" },
+                    {
+                        path: "src/core/discord/manager-schema.ts",
+                        kind: "update",
+                    },
                 ],
             },
         },

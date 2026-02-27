@@ -5,11 +5,7 @@ import type {
     WebSearchMode,
 } from "@openai/codex-sdk";
 import type { PrismaClient } from "../../../generated/prisma/client.js";
-import {
-    isProjectStatus,
-    toDbTimestamp,
-    toProject,
-} from "../state-mappers.js";
+import { isProjectStatus, toDbTimestamp, toProject } from "../state-mappers.js";
 import type {
     CreateProjectInput,
     Project,
@@ -53,7 +49,9 @@ export class ProjectRepository {
         return toProject(row);
     }
 
-    async getProjectByChannelId(channelId: string): Promise<Project | undefined> {
+    async getProjectByChannelId(
+        channelId: string,
+    ): Promise<Project | undefined> {
         await this.ensureReady();
         const row = await this.prisma.project.findUnique({
             where: { channelId },

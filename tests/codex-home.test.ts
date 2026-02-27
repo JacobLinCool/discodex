@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import {
-    lstat,
-    mkdir,
-    readlink,
-    symlink,
-    writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, readlink, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";

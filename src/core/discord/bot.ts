@@ -15,8 +15,6 @@ import { createAppLogger } from "../logger.js";
 import {
     BotStateStore,
     type GuildInstallation,
-    type Project,
-    type ProjectThread,
     type UserGroupPolicy,
 } from "../storage/state.js";
 import { createManagedWorkspaceRuntime } from "../workspace/managed-workspace.js";
@@ -140,7 +138,9 @@ export function startBot(config: AppConfig) {
         channel: AnyThreadChannel,
     ) {
         if (!channel.parentId) return undefined;
-        const project = await stateStore.getProjectByChannelId(channel.parentId);
+        const project = await stateStore.getProjectByChannelId(
+            channel.parentId,
+        );
         if (!project || project.guildId !== guildId) return undefined;
 
         const ownerId = channel.ownerId ?? client.user?.id ?? "system";
@@ -229,7 +229,7 @@ export function startBot(config: AppConfig) {
             default:
                 await interaction.reply({
                     content: `Unsupported command: ${interaction.commandName}`,
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
         }
     }
@@ -264,12 +264,16 @@ export function startBot(config: AppConfig) {
         }
 
         if (context.project.status !== "active") {
-            await message.reply("Project is archived. This thread is read-only.");
+            await message.reply(
+                "Project is archived. This thread is read-only.",
+            );
             return;
         }
 
         if (context.projectThread.status === "paused") {
-            await message.reply("Thread is paused. Use `/thread resume` to continue.");
+            await message.reply(
+                "Thread is paused. Use `/thread resume` to continue.",
+            );
             return;
         }
 

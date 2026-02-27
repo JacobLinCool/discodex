@@ -1,3 +1,5 @@
+import type { AnyThreadChannel, ChatInputCommandInteraction } from "discord.js";
+import type { AccessDecision, CapabilityKey } from "../access-policy.js";
 import {
     isApprovalMode,
     isModelReasoningEffort,
@@ -8,13 +10,10 @@ import type { AppConfig } from "../config.js";
 import { formatError } from "../errors.js";
 import type {
     BotStateStore,
-    GuildInstallation,
     Project,
     SetThreadSettingsInput,
 } from "../storage/state.js";
 import type { ManagedWorkspaceRuntime } from "../workspace/managed-workspace.js";
-import type { AccessDecision, CapabilityKey } from "../access-policy.js";
-import type { AnyThreadChannel, ChatInputCommandInteraction, Guild } from "discord.js";
 import {
     parseWorktreeNameInput,
     renderThreadSettings,
@@ -46,7 +45,8 @@ export function createThreadCommandHandler(deps: {
         const context = await resolveGuildCommandContext({
             interaction,
             stateStore: deps.stateStore,
-            notInGuildMessage: "This command can only be used in guild threads.",
+            notInGuildMessage:
+                "This command can only be used in guild threads.",
         });
         if (!context) {
             return;
@@ -57,17 +57,20 @@ export function createThreadCommandHandler(deps: {
         if (!channel || !channel.isThread()) {
             await interaction.reply({
                 content: "Use this command inside a project thread.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
 
-        const resolved = await deps.resolveProjectFromThreadChannel(guildId, channel);
+        const resolved = await deps.resolveProjectFromThreadChannel(
+            guildId,
+            channel,
+        );
         if (!resolved) {
             await interaction.reply({
                 content:
                     "This thread is not under a managed Discodex project forum channel.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -89,7 +92,7 @@ export function createThreadCommandHandler(deps: {
         if (!requiredCapability) {
             await interaction.reply({
                 content: `Unsupported /thread subcommand: ${subcommand}`,
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -106,17 +109,19 @@ export function createThreadCommandHandler(deps: {
         if (!decision.allowed) {
             await interaction.reply({
                 content: `No bot permission for \`${requiredCapability}\`: ${decision.reason}`,
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
 
         if (group === "settings" && subcommand === "view") {
-            const settings = await deps.stateStore.getThreadSettings(channel.id);
+            const settings = await deps.stateStore.getThreadSettings(
+                channel.id,
+            );
             if (!settings) {
                 await interaction.reply({
                     content: "Thread settings were not found.",
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
                 return;
             }
@@ -130,7 +135,7 @@ export function createThreadCommandHandler(deps: {
                         deps.workspaceRuntime,
                     ),
                 ),
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -175,7 +180,7 @@ export function createThreadCommandHandler(deps: {
             if (!hasAnyInput) {
                 await interaction.reply({
                     content: "Provide at least one setting field to update.",
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
                 return;
             }
@@ -189,7 +194,7 @@ export function createThreadCommandHandler(deps: {
                 } catch (error) {
                     await interaction.reply({
                         content: `Invalid worktree_name: ${formatError(error)}`,
-                        ephemeral: true,
+                        flags: ["Ephemeral"],
                     });
                     return;
                 }
@@ -205,7 +210,7 @@ export function createThreadCommandHandler(deps: {
                 if (!isModelReasoningEffort(rawReasoningEffort)) {
                     await interaction.reply({
                         content: `Invalid reasoning_effort: ${rawReasoningEffort}`,
-                        ephemeral: true,
+                        flags: ["Ephemeral"],
                     });
                     return;
                 }
@@ -215,7 +220,7 @@ export function createThreadCommandHandler(deps: {
                 if (!isApprovalMode(rawApprovalPolicy)) {
                     await interaction.reply({
                         content: `Invalid approval_policy: ${rawApprovalPolicy}`,
-                        ephemeral: true,
+                        flags: ["Ephemeral"],
                     });
                     return;
                 }
@@ -225,7 +230,7 @@ export function createThreadCommandHandler(deps: {
                 if (!isSandboxMode(rawSandboxMode)) {
                     await interaction.reply({
                         content: `Invalid sandbox_mode: ${rawSandboxMode}`,
-                        ephemeral: true,
+                        flags: ["Ephemeral"],
                     });
                     return;
                 }
@@ -235,7 +240,7 @@ export function createThreadCommandHandler(deps: {
                 if (!isWebSearchMode(rawWebSearchMode)) {
                     await interaction.reply({
                         content: `Invalid web_search_mode: ${rawWebSearchMode}`,
-                        ephemeral: true,
+                        flags: ["Ephemeral"],
                     });
                     return;
                 }
@@ -258,7 +263,7 @@ export function createThreadCommandHandler(deps: {
                         deps.workspaceRuntime,
                     )}`,
                 ),
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -268,7 +273,7 @@ export function createThreadCommandHandler(deps: {
             await interaction.reply({
                 content:
                     "Thread paused. New messages will not trigger Discodex until `/thread resume`.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -277,17 +282,20 @@ export function createThreadCommandHandler(deps: {
             await deps.stateStore.setProjectThreadStatus(channel.id, "active");
             await interaction.reply({
                 content: "Thread resumed.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
 
         if (subcommand === "reset_context") {
-            await deps.stateStore.setProjectThreadCodexThreadId(channel.id, null);
+            await deps.stateStore.setProjectThreadCodexThreadId(
+                channel.id,
+                null,
+            );
             await interaction.reply({
                 content:
                     "Thread Discodex context reset. Next message starts a new Discodex thread.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }

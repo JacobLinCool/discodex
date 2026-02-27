@@ -7,7 +7,7 @@ import {
 
 test("manager output schema avoids unsupported oneOf keyword", () => {
     const serialized = JSON.stringify(managerOutputSchema);
-    assert.equal(serialized.includes("\"oneOf\""), false);
+    assert.equal(serialized.includes('"oneOf"'), false);
 });
 
 test("manager output schema provides strict required arrays", () => {

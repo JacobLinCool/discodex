@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Logger } from "winston";
 import { z } from "zod";
+import { MissingCodexAuthError } from "../codex-home.js";
 import {
     isApprovalMode,
     isModelReasoningEffort,
@@ -283,7 +284,9 @@ function compactLine(input: string, max = 120) {
 
 function compactAbsolutePath(pathValue: string, keepSegments = 3) {
     if (!pathValue.startsWith("/")) return pathValue;
-    const segments = pathValue.split("/").filter((segment) => segment.length > 0);
+    const segments = pathValue
+        .split("/")
+        .filter((segment) => segment.length > 0);
     if (segments.length <= keepSegments) return pathValue;
     return `/.../${segments.slice(-keepSegments).join("/")}`;
 }
@@ -341,7 +344,7 @@ function describeProgressItemEvent(
 ): string | undefined {
     if (item.type === "agent_message") {
         if (eventType === "item.completed") {
-            return "assistant response generated";
+            return item.text;
         }
         return undefined;
     }
@@ -349,12 +352,12 @@ function describeProgressItemEvent(
     switch (item.type) {
         case "command_execution":
             if (eventType === "item.started") {
-                return `cmd start: ${summarizeCommandForProgress(item.command)}`;
+                return `cmd start: \`${summarizeCommandForProgress(item.command)}\``;
             }
-            return `cmd done(${item.exit_code ?? "?"}): ${summarizeCommandForProgress(
+            return `cmd done(${item.exit_code ?? "?"}): \`${summarizeCommandForProgress(
                 item.command,
                 76,
-            )}`;
+            )}\``;
         case "mcp_tool_call":
             return `${eventType === "item.started" ? "tool start" : "tool done"}: ${item.server}/${item.tool}`;
         case "web_search":
@@ -363,7 +366,7 @@ function describeProgressItemEvent(
             return `files ${item.status}: ${summarizeFileChangesForProgress(item.changes)}`;
         case "reasoning":
             return eventType === "item.completed"
-                ? `reasoning: ${compactLine(item.text, 90)}`
+                ? `${compactLine(item.text, 90)}`
                 : undefined;
         case "todo_list":
             return `todo list updated (${item.items.length} items)`;
@@ -731,7 +734,40 @@ export function buildManagerPrompt(args: {
     ].join("\n");
 }
 
-export function getFailureReply(error: string) {
+export function renderMissingCodexAuthReply(
+    error: MissingCodexAuthError,
+    context: "manager" | "thread",
+) {
+    const heading =
+        context === "manager"
+            ? "Manager planning cannot run because Codex is not logged in."
+            : "Discodex cannot process this thread message because Codex is not logged in.";
+    const lines = [
+        heading,
+        "Run `/auth login` and retry.",
+        "",
+        "Details:",
+        "```",
+        error.message,
+        "```",
+    ];
+    return truncateForDiscord(lines.join("\n"), 1800);
+}
+
+export function getManagerPlanningFailureReply(error: unknown) {
+    if (error instanceof MissingCodexAuthError) {
+        return renderMissingCodexAuthReply(error, "manager");
+    }
+
+    const reason = formatError(error);
+    return `Manager planning failed:\n\`\`\`\n${truncateForDiscord(reason, 1200)}\n\`\`\``;
+}
+
+export function getFailureReply(error: string, cause?: unknown) {
+    if (cause instanceof MissingCodexAuthError) {
+        return renderMissingCodexAuthReply(cause, "thread");
+    }
+
     return `Discodex failed to process this thread message:\n\`\`\`\n${error}\n\`\`\``;
 }
 

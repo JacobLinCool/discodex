@@ -1,13 +1,12 @@
 import { PermissionFlagsBits, type Client, type Message } from "discord.js";
 import { formatError } from "../errors.js";
-import type {
-    BotStateStore,
-    GuildInstallation,
-} from "../storage/state.js";
+import type { BotStateStore, GuildInstallation } from "../storage/state.js";
 import { truncateForDiscord } from "./bot-helpers.js";
 
 type ManagerControllerLike = {
-    handleManagerActionButton: (interaction: import("discord.js").ButtonInteraction) => Promise<void>;
+    handleManagerActionButton: (
+        interaction: import("discord.js").ButtonInteraction,
+    ) => Promise<void>;
     handleManagerMessage: (
         message: Message<true>,
         installation: GuildInstallation,
@@ -61,12 +60,12 @@ export function registerBotEventHandlers(args: {
                 if (interaction.replied || interaction.deferred) {
                     await interaction.followUp({
                         content: `Error: ${truncateForDiscord(reason, 1200)}`,
-                        ephemeral: true,
+                        flags: ["Ephemeral"],
                     });
                 } else {
                     await interaction.reply({
                         content: `Error: ${truncateForDiscord(reason, 1200)}`,
-                        ephemeral: true,
+                        flags: ["Ephemeral"],
                     });
                 }
             }
@@ -78,7 +77,9 @@ export function registerBotEventHandlers(args: {
             if (!thread.guildId) return;
             if (!thread.parentId) return;
 
-            const project = await stateStore.getProjectByChannelId(thread.parentId);
+            const project = await stateStore.getProjectByChannelId(
+                thread.parentId,
+            );
             if (!project || project.guildId !== thread.guildId) return;
 
             await stateStore.ensureProjectThread({
@@ -107,7 +108,10 @@ export function registerBotEventHandlers(args: {
             if (!installation) return;
 
             if (message.channelId === installation.managerChannelId) {
-                await managerController.handleManagerMessage(message, installation);
+                await managerController.handleManagerMessage(
+                    message,
+                    installation,
+                );
                 return;
             }
 

@@ -42,12 +42,14 @@ import {
     buildManagerPrompt,
     formatError,
     formatRoleMention,
+    getManagerPlanningFailureReply,
     isInteractionAdmin,
     parseManagerActionCustomId,
     slugifyProjectName,
     summarizeActions,
     truncateForDiscord,
 } from "./bot-helpers.js";
+import { resolveGuildCommandContext } from "./interaction-context.js";
 import {
     isMutatingAction,
     managerOutputSchema,
@@ -55,7 +57,6 @@ import {
     type ManagerAction,
     type ManagerPlan,
 } from "./manager-schema.js";
-import { resolveGuildCommandContext } from "./interaction-context.js";
 
 // Centralized manager control-plane handlers and /access commands.
 export type CapabilityCheckArgs = {
@@ -309,128 +310,147 @@ export function createManagerController(deps: ManagerControllerDeps) {
             return;
         }
 
-        await deps.stateStore.expireManagerActions();
+        const sendTyping = async () => {
+            try {
+                await message.channel.sendTyping();
+            } catch (error) {
+                deps.logger.warn("Manager typing indicator failed", {
+                    guildId: message.guildId,
+                    channelId: message.channelId,
+                    messageId: message.id,
+                    error: formatError(error),
+                });
+            }
+        };
+        await sendTyping();
+        const typingHeartbeat = setInterval(() => {
+            void sendTyping();
+        }, 8_000);
 
-        let planResult: { plan: ManagerPlan; rawResponse: string };
         try {
-            planResult = await runManagerPlan(message, installation);
-        } catch (error) {
-            const reason = formatError(error);
-            deps.logger.error("Manager planning failed", {
-                guildId: message.guildId,
-                messageId: message.id,
-                error: reason,
-            });
-            await message.reply(
-                `Manager planning failed:\n\`\`\`\n${truncateForDiscord(reason, 1200)}\n\`\`\``,
+            await deps.stateStore.expireManagerActions();
+
+            let planResult: { plan: ManagerPlan; rawResponse: string };
+            try {
+                planResult = await runManagerPlan(message, installation);
+            } catch (error) {
+                const reason = formatError(error);
+                deps.logger.error("Manager planning failed", {
+                    guildId: message.guildId,
+                    messageId: message.id,
+                    error: reason,
+                });
+                await message.reply(getManagerPlanningFailureReply(error));
+                return;
+            }
+
+            const { plan, rawResponse } = planResult;
+
+            if (plan.kind === "reply") {
+                const parts: string[] = [];
+                if (plan.reply && plan.reply.trim()) {
+                    parts.push(plan.reply.trim());
+                }
+                if (plan.clarification_question?.trim()) {
+                    parts.push(
+                        `Need clarification: ${plan.clarification_question.trim()}`,
+                    );
+                }
+                if (parts.length === 0) {
+                    parts.push("No actions proposed.");
+                }
+
+                await message.reply(truncateForDiscord(parts.join("\n\n")));
+
+                if (installation.managerDebugEnabled) {
+                    await message.reply(
+                        `Debug schema payload:\n\`\`\`json\n${truncateForDiscord(rawResponse, 1600)}\n\`\`\``,
+                    );
+                }
+                return;
+            }
+
+            if (plan.actions.length === 0) {
+                await message.reply("No actionable items were generated.");
+                return;
+            }
+
+            const containsMutation = plan.actions.some((action) =>
+                isMutatingAction(action),
             );
-            return;
-        }
-
-        const { plan, rawResponse } = planResult;
-
-        if (plan.kind === "reply") {
-            const parts: string[] = [];
-            if (plan.reply && plan.reply.trim()) {
-                parts.push(plan.reply.trim());
+            if (containsMutation) {
+                const mutateDecision = await deps.checkCapability({
+                    guild: message.guild,
+                    installation,
+                    member: message.member,
+                    actorId: message.author.id,
+                    capability: "manager_mutate",
+                    context: "manager_channel_mutation_proposal",
+                });
+                if (!mutateDecision.allowed) {
+                    await message.reply(
+                        truncateForDiscord(
+                            `No bot permission for \`manager_mutate\`: ${mutateDecision.reason}`,
+                        ),
+                    );
+                    return;
+                }
             }
-            if (plan.clarification_question?.trim()) {
-                parts.push(
-                    `Need clarification: ${plan.clarification_question.trim()}`,
+
+            const requiresConfirmation =
+                plan.requires_confirmation || containsMutation;
+            if (!requiresConfirmation) {
+                await message.reply(
+                    `Proposed actions (no confirmation required):\n${summarizeActions(plan.actions)}`,
                 );
-            }
-            if (parts.length === 0) {
-                parts.push("No actions proposed.");
+                return;
             }
 
-            await message.reply(truncateForDiscord(parts.join("\n\n")));
+            const managerAction = await deps.stateStore.createManagerAction({
+                guildId: message.guildId,
+                requestedBy: message.author.id,
+                requestMessageId: message.id,
+                planJson: JSON.stringify(plan),
+                expiresAt: Date.now() + deps.config.MANAGER_ACTION_EXPIRES_MS,
+            });
+
+            const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+                new ButtonBuilder()
+                    .setCustomId(
+                        buildManagerActionCustomId("confirm", managerAction.id),
+                    )
+                    .setLabel("Confirm")
+                    .setStyle(ButtonStyle.Success),
+                new ButtonBuilder()
+                    .setCustomId(
+                        buildManagerActionCustomId("cancel", managerAction.id),
+                    )
+                    .setLabel("Cancel")
+                    .setStyle(ButtonStyle.Secondary),
+            );
+
+            const confirmation = await message.reply({
+                content: [
+                    "Proposed manager actions:",
+                    summarizeActions(plan.actions),
+                    "",
+                    `Action ID: ${managerAction.id}`,
+                    "Click confirm to execute.",
+                ].join("\n"),
+                components: [row],
+            });
+            await deps.stateStore.setManagerActionConfirmationMessageId(
+                managerAction.id,
+                confirmation.id,
+            );
 
             if (installation.managerDebugEnabled) {
                 await message.reply(
                     `Debug schema payload:\n\`\`\`json\n${truncateForDiscord(rawResponse, 1600)}\n\`\`\``,
                 );
             }
-            return;
-        }
-
-        if (plan.actions.length === 0) {
-            await message.reply("No actionable items were generated.");
-            return;
-        }
-
-        const containsMutation = plan.actions.some((action) =>
-            isMutatingAction(action),
-        );
-        if (containsMutation) {
-            const mutateDecision = await deps.checkCapability({
-                guild: message.guild,
-                installation,
-                member: message.member,
-                actorId: message.author.id,
-                capability: "manager_mutate",
-                context: "manager_channel_mutation_proposal",
-            });
-            if (!mutateDecision.allowed) {
-                await message.reply(
-                    truncateForDiscord(
-                        `No bot permission for \`manager_mutate\`: ${mutateDecision.reason}`,
-                    ),
-                );
-                return;
-            }
-        }
-
-        const requiresConfirmation =
-            plan.requires_confirmation || containsMutation;
-        if (!requiresConfirmation) {
-            await message.reply(
-                `Proposed actions (no confirmation required):\n${summarizeActions(plan.actions)}`,
-            );
-            return;
-        }
-
-        const managerAction = await deps.stateStore.createManagerAction({
-            guildId: message.guildId,
-            requestedBy: message.author.id,
-            requestMessageId: message.id,
-            planJson: JSON.stringify(plan),
-            expiresAt: Date.now() + deps.config.MANAGER_ACTION_EXPIRES_MS,
-        });
-
-        const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-            new ButtonBuilder()
-                .setCustomId(
-                    buildManagerActionCustomId("confirm", managerAction.id),
-                )
-                .setLabel("Confirm")
-                .setStyle(ButtonStyle.Success),
-            new ButtonBuilder()
-                .setCustomId(
-                    buildManagerActionCustomId("cancel", managerAction.id),
-                )
-                .setLabel("Cancel")
-                .setStyle(ButtonStyle.Secondary),
-        );
-
-        const confirmation = await message.reply({
-            content: [
-                "Proposed manager actions:",
-                summarizeActions(plan.actions),
-                "",
-                `Action ID: ${managerAction.id}`,
-                "Click confirm to execute.",
-            ].join("\n"),
-            components: [row],
-        });
-        await deps.stateStore.setManagerActionConfirmationMessageId(
-            managerAction.id,
-            confirmation.id,
-        );
-
-        if (installation.managerDebugEnabled) {
-            await message.reply(
-                `Debug schema payload:\n\`\`\`json\n${truncateForDiscord(rawResponse, 1600)}\n\`\`\``,
-            );
+        } finally {
+            clearInterval(typingHeartbeat);
         }
     }
 
@@ -501,8 +521,8 @@ export function createManagerController(deps: ManagerControllerDeps) {
             switch (action.type) {
                 case "create_project": {
                     const channelName = slugifyProjectName(action.project_name);
-                    const workspaceId = await deps.workspaceRuntime.allocateWorkspaceId(
-                        {
+                    const workspaceId =
+                        await deps.workspaceRuntime.allocateWorkspaceId({
                             baseName: channelName,
                             isTaken: async (candidate) => {
                                 const existing =
@@ -511,8 +531,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
                                     );
                                 return Boolean(existing);
                             },
-                        },
-                    );
+                        });
 
                     try {
                         await deps.workspaceRuntime.createRepository({
@@ -812,7 +831,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         ) {
             await interaction.reply({
                 content: "This action can only run in a guild.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -823,7 +842,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         if (!installation) {
             await interaction.reply({
                 content: "Guild is not initialized. Run /init first.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -832,7 +851,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
             await interaction.reply({
                 content:
                     "Manager action buttons can only be used in the manager channel.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -843,7 +862,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         if (!managerAction) {
             await interaction.reply({
                 content: "Manager action record not found.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -851,7 +870,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         if (managerAction.guildId !== interaction.guildId) {
             await interaction.reply({
                 content: "This manager action belongs to another guild.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -859,7 +878,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         if (managerAction.status !== "pending_confirmation") {
             await interaction.reply({
                 content: `Manager action already finalized with status: ${managerAction.status}`,
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -868,7 +887,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
             await deps.stateStore.expireManagerActions();
             await interaction.reply({
                 content: "Manager action expired. Please submit a new request.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -889,7 +908,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
             if (!cancelDecision.allowed) {
                 await interaction.reply({
                     content: `No bot permission for \`manager_mutate\`: ${cancelDecision.reason}`,
-                    ephemeral: true,
+                    flags: ["Ephemeral"],
                 });
                 return;
             }
@@ -910,7 +929,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         if (!guild) {
             await interaction.reply({
                 content: "Guild context is unavailable.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -950,7 +969,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         if (!decision.allowed) {
             await interaction.followUp({
                 content: `No bot permission for \`${requiredCapability}\`: ${decision.reason}`,
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -987,7 +1006,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         if (!interaction.inGuild() || !interaction.guild) {
             await interaction.reply({
                 content: "`/init` can only be used in a guild.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -996,7 +1015,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
             await interaction.reply({
                 content:
                     "You need Manage Server or Administrator permission to run /init.",
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -1041,7 +1060,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         if (!debugDecision.allowed) {
             await interaction.reply({
                 content: `No bot permission for \`manager_debug_toggle\`: ${debugDecision.reason}`,
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
@@ -1050,21 +1069,18 @@ export function createManagerController(deps: ManagerControllerDeps) {
         if (subcommand !== "debug") {
             await interaction.reply({
                 content: `Unsupported /manager subcommand: ${subcommand}`,
-                ephemeral: true,
+                flags: ["Ephemeral"],
             });
             return;
         }
 
         const mode = interaction.options.getString("mode", true);
         const enabled = mode === "on";
-        await deps.stateStore.setGuildManagerDebugEnabled(
-            guildId,
-            enabled,
-        );
+        await deps.stateStore.setGuildManagerDebugEnabled(guildId, enabled);
 
         await interaction.reply({
             content: `Manager debug output is now ${enabled ? "enabled" : "disabled"}.`,
-            ephemeral: true,
+            flags: ["Ephemeral"],
         });
     }
 
