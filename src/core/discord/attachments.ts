@@ -1,3 +1,4 @@
+import type { Input, UserInput } from "@openai/codex-sdk";
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
@@ -35,6 +36,18 @@ export type DownloadAttachmentsResult = {
     items: DownloadedAttachment[];
     cleanup: () => Promise<void>;
 };
+
+const IMAGE_FILE_EXTENSIONS = new Set([
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".bmp",
+    ".tif",
+    ".tiff",
+    ".avif",
+]);
 
 function sanitizeFilename(input: string) {
     const normalized = input
@@ -141,29 +154,69 @@ export async function downloadMessageAttachments(
     };
 }
 
-export function buildPromptWithAttachments(
+function formatAttachmentSummaryLine(
+    attachment: DownloadedAttachment,
+    index: number,
+) {
+    const name = attachment.originalName ?? `attachment-${index + 1}`;
+    const contentType = attachment.contentType ?? "unknown";
+    return `${index + 1}. name=${name}; type=${contentType}; size=${attachment.size}; path=${attachment.localPath}`;
+}
+
+function isImageAttachment(attachment: DownloadedAttachment) {
+    const normalizedContentType = attachment.contentType
+        ?.split(";")[0]
+        ?.trim()
+        ?.toLowerCase();
+    if (normalizedContentType?.startsWith("image/")) {
+        return true;
+    }
+
+    const fallbackFilename =
+        attachment.originalName ?? path.basename(attachment.localPath);
+    const extension = path.extname(fallbackFilename).trim().toLowerCase();
+    return IMAGE_FILE_EXTENSIONS.has(extension);
+}
+
+export function buildInputWithAttachments(
     messageContent: string,
     attachments: DownloadedAttachment[],
-) {
+): Input | null {
     const sections: string[] = [];
     const content = messageContent.trim();
     if (content) {
         sections.push(content);
     }
 
-    if (attachments.length > 0) {
-        const lines = attachments.map((attachment, index) => {
-            const name = attachment.originalName ?? `attachment-${index + 1}`;
-            const contentType = attachment.contentType ?? "unknown";
-            return `${index + 1}. name=${name}; type=${contentType}; size=${attachment.size}; path=${attachment.localPath}`;
-        });
+    const imageInputs: UserInput[] = [];
+    const nonImageLines: string[] = [];
+    for (let index = 0; index < attachments.length; index += 1) {
+        const attachment = attachments[index];
+        if (isImageAttachment(attachment)) {
+            imageInputs.push({
+                type: "local_image",
+                path: attachment.localPath,
+            });
+            continue;
+        }
+        nonImageLines.push(formatAttachmentSummaryLine(attachment, index));
+    }
+
+    if (nonImageLines.length > 0) {
         sections.push(
             [
-                "The user provided attachments. They are downloaded locally and available at these absolute paths:",
-                ...lines,
+                "The user provided non-image attachments. They are downloaded locally and available at these absolute paths:",
+                ...nonImageLines,
             ].join("\n"),
         );
     }
 
-    return sections.join("\n\n");
+    const textInput = sections.join("\n\n").trim();
+    if (imageInputs.length === 0) {
+        return textInput.length > 0 ? textInput : null;
+    }
+    if (textInput.length === 0) {
+        return imageInputs;
+    }
+    return [{ type: "text", text: textInput }, ...imageInputs];
 }

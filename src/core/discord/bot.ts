@@ -1,8 +1,10 @@
 import {
     type Codex,
+    type Input,
     type Thread,
     type ThreadEvent,
     type Usage,
+    type UserInput,
 } from "@openai/codex-sdk";
 import {
     AttachmentBuilder,
@@ -17,15 +19,15 @@ import {
 import path from "node:path";
 import { DEFAULT_USER_POLICY, type CapabilityKey } from "../access-policy.js";
 import {
+    createCodexProfileRuntime,
+    type CodexProfileRuntime,
+} from "../codex-home.js";
+import {
     isApprovalMode,
     isModelReasoningEffort,
     isSandboxMode,
     isWebSearchMode,
 } from "../codex-options.js";
-import {
-    createCodexProfileRuntime,
-    type CodexProfileRuntime,
-} from "../codex-home.js";
 import type { AppConfig } from "../config.js";
 import { createAppLogger } from "../logger.js";
 import {
@@ -39,20 +41,20 @@ import {
 } from "../storage/state.js";
 import { resolveAccessDecision } from "./access-control.js";
 import {
-    buildPromptWithAttachments,
+    buildInputWithAttachments,
     downloadMessageAttachments,
     type SourceAttachment,
 } from "./attachments.js";
 import {
     assertAbsoluteDirectoryPath,
-    ensureDirectoryPath,
-    createThrottledStatusUpdater,
     createRunProgressState,
+    createThrottledStatusUpdater,
+    ensureDirectoryPath,
     formatError,
     getFailureReply,
     parseWorkspaceOverrideInput,
-    renderRunProgressMessage,
     renderRunProgressLogFile,
+    renderRunProgressMessage,
     renderThreadSettings,
     resolveThreadOptions,
     truncateForDiscord,
@@ -74,9 +76,18 @@ export function resolveRunJobProfileId(
 }
 
 export function startBot(config: AppConfig) {
-    const botWorkspaceRoot = ensureDirectoryPath(config.DISCODEX_BOT_WORKSPACE, "DISCODEX_BOT_WORKSPACE");
-    const botWorkspaceTempRoot = ensureDirectoryPath(path.join(botWorkspaceRoot, ".tmp"), "DISCODEX_BOT_WORKSPACE temp root");
-    const runtimeConfig: AppConfig = { ...config, DISCODEX_BOT_WORKSPACE: botWorkspaceRoot };
+    const botWorkspaceRoot = ensureDirectoryPath(
+        config.DISCODEX_BOT_WORKSPACE,
+        "DISCODEX_BOT_WORKSPACE",
+    );
+    const botWorkspaceTempRoot = ensureDirectoryPath(
+        path.join(botWorkspaceRoot, ".tmp"),
+        "DISCODEX_BOT_WORKSPACE temp root",
+    );
+    const runtimeConfig: AppConfig = {
+        ...config,
+        DISCODEX_BOT_WORKSPACE: botWorkspaceRoot,
+    };
 
     const logger = createAppLogger({
         level: runtimeConfig.LOG_LEVEL,
@@ -179,12 +190,67 @@ export function startBot(config: AppConfig) {
         return { project, projectThread };
     }
 
+    function mergeAdditionalDirectories(
+        base: string[] | undefined,
+        extra: string[] | undefined,
+    ) {
+        const merged = new Set<string>();
+        for (const value of base ?? []) {
+            const normalized = value.trim();
+            if (normalized) {
+                merged.add(path.resolve(normalized));
+            }
+        }
+        for (const value of extra ?? []) {
+            const normalized = value.trim();
+            if (normalized) {
+                merged.add(path.resolve(normalized));
+            }
+        }
+        return merged.size > 0 ? Array.from(merged) : undefined;
+    }
+
+    function prependMetadataToInput(metadata: string, input: Input): Input {
+        const metadataText = metadata.trim();
+        if (!metadataText) {
+            return input;
+        }
+
+        if (typeof input === "string") {
+            const text = input.trim();
+            return text ? `${metadataText}\n\n${text}` : metadataText;
+        }
+
+        const media: UserInput[] = [];
+        const textSections: string[] = [metadataText];
+        for (const item of input) {
+            if (item.type === "text") {
+                const text = item.text.trim();
+                if (text) {
+                    textSections.push(text);
+                }
+                continue;
+            }
+            media.push(item);
+        }
+
+        const mergedText = textSections.join("\n\n").trim();
+        if (media.length === 0) {
+            return mergedText;
+        }
+        if (!mergedText) {
+            return media;
+        }
+        return [{ type: "text", text: mergedText }, ...media];
+    }
+
     async function runCodexInProjectThread(args: {
         codexClient: Codex;
         project: Project;
         projectThread: ProjectThread;
-        prompt: string;
+        input: Input;
         settings: ThreadSettings;
+        additionalDirectories?: string[];
         onEvent?: (event: ThreadEvent) => void;
     }) {
         const resolved = resolveThreadOptions({
@@ -192,18 +258,28 @@ export function startBot(config: AppConfig) {
             project: args.project,
             settings: args.settings,
         });
+        const threadOptions = { ...resolved.threadOptions };
+        const mergedAdditionalDirectories = mergeAdditionalDirectories(
+            threadOptions.additionalDirectories,
+            args.additionalDirectories,
+        );
+        if (mergedAdditionalDirectories) {
+            threadOptions.additionalDirectories = mergedAdditionalDirectories;
+        } else {
+            delete threadOptions.additionalDirectories;
+        }
 
         let codexThread: Thread;
         if (args.projectThread.codexThreadId) {
             codexThread = args.codexClient.resumeThread(
                 args.projectThread.codexThreadId,
-                resolved.threadOptions,
+                threadOptions,
             );
         } else {
-            codexThread = args.codexClient.startThread(resolved.threadOptions);
+            codexThread = args.codexClient.startThread(threadOptions);
         }
 
-        const streamedTurn = await codexThread.runStreamed(args.prompt);
+        const streamedTurn = await codexThread.runStreamed(args.input);
         const agentMessages = new Map<string, string>();
         let usage: Usage | null = null;
 
@@ -333,21 +409,27 @@ export function startBot(config: AppConfig) {
             });
             cleanupDownloadedFiles = downloadedAttachments.cleanup;
 
-            const promptBody = buildPromptWithAttachments(
+            const inputBody = buildInputWithAttachments(
                 sourceMessage.content,
                 downloadedAttachments.items,
             );
 
-            if (!promptBody.trim()) {
+            if (!inputBody) {
                 await stateStore.markRunJobDone(messageId, []);
                 return;
             }
 
-            const fullPrompt = [
+            const fullInput = prependMetadataToInput(
                 `Discord thread metadata: guild=${runJob.guildId}; channel=${runJob.channelId}; thread=${runJob.discordThreadId}; author=${sourceMessage.author.id}`,
-                "",
-                promptBody,
-            ].join("\n");
+                inputBody,
+            );
+            const attachmentDirectories = Array.from(
+                new Set(
+                    downloadedAttachments.items.map((item) =>
+                        path.dirname(item.localPath),
+                    ),
+                ),
+            );
             const profileId = resolveRunJobProfileId(
                 codexProfileRuntime,
                 runJob.authorId,
@@ -379,8 +461,9 @@ export function startBot(config: AppConfig) {
                 codexClient,
                 project: context.project,
                 projectThread: context.projectThread,
-                prompt: fullPrompt,
+                input: fullInput,
                 settings,
+                additionalDirectories: attachmentDirectories,
                 onEvent: (event) => {
                     if (!progressUpdater) return;
                     updateRunProgressState(
