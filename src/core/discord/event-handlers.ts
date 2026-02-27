@@ -149,7 +149,10 @@ export function registerBotEventHandlers(args: {
                 PermissionFlagsBits.ManageChannels |
                 PermissionFlagsBits.ManageRoles |
                 PermissionFlagsBits.CreatePublicThreads |
-                PermissionFlagsBits.CreatePrivateThreads;
+                PermissionFlagsBits.CreatePrivateThreads |
+                PermissionFlagsBits.ManageThreads |
+                PermissionFlagsBits.AttachFiles |
+                PermissionFlagsBits.EmbedLinks;
             const inviteLink = `https://discord.com/oauth2/authorize?client_id=${client.user.id}&scope=bot%20applications.commands&permissions=${invitePermissions}`;
             console.log(`Invite this bot with: ${inviteLink}`);
         }
