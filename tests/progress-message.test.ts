@@ -1,4 +1,5 @@
 import type { ThreadEvent } from "@openai/codex-sdk";
+import type { EmbedBuilder } from "discord.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -7,6 +8,21 @@ import {
     renderRunProgressMessage,
     updateRunProgressState,
 } from "../src/core/discord/bot-helpers.js";
+
+function embedToSearchableText(embeds: EmbedBuilder[]): string {
+    const parts: string[] = [];
+    for (const embed of embeds) {
+        const data = embed.data;
+        if (data.title) parts.push(data.title);
+        if (data.description) parts.push(data.description);
+        if (data.footer?.text) parts.push(data.footer.text);
+        for (const field of data.fields ?? []) {
+            parts.push(field.name);
+            parts.push(field.value);
+        }
+    }
+    return parts.join("\n");
+}
 
 test("compact progress message hides low-level internals", () => {
     const state = createRunProgressState();
@@ -44,19 +60,20 @@ test("compact progress message hides low-level internals", () => {
         output_tokens: 321,
     };
 
-    const message = renderRunProgressMessage({
+    const payload = renderRunProgressMessage({
         state,
         status: "completed",
         updateIntervalMs: 2500,
     });
 
-    assert.equal(message.includes("Discodex completed."), true);
-    assert.equal(message.includes("full activity log: attached file"), true);
-    assert.equal(message.includes("recent activity"), false);
-    assert.equal(message.includes("discodex thread"), false);
-    assert.equal(message.includes("usage:"), false);
-    assert.equal(message.includes("/bin/zsh"), false);
-    assert.equal(message.includes("cmd done(0):"), false);
+    const text = embedToSearchableText(payload.embeds);
+    assert.equal(text.includes("Discodex Completed"), true);
+    assert.equal(text.includes("See attached file"), true);
+    assert.equal(text.includes("Recent Activity"), false);
+    assert.equal(text.includes("Discodex Thread"), false);
+    assert.equal(text.includes("Usage"), false);
+    assert.equal(text.includes("/bin/zsh"), false);
+    assert.equal(text.includes("cmd done(0):"), false);
 });
 
 test("verbose progress message still includes internals for debugging", () => {
@@ -70,16 +87,17 @@ test("verbose progress message still includes internals for debugging", () => {
     };
     state.recent.push("command: /bin/zsh -lc 'echo hi'");
 
-    const message = renderRunProgressMessage({
+    const payload = renderRunProgressMessage({
         state,
         status: "running",
         updateIntervalMs: 2500,
         verbose: true,
     });
 
-    assert.equal(message.includes("recent events"), true);
-    assert.equal(message.includes("discodex thread"), true);
-    assert.equal(message.includes("usage:"), true);
+    const text = embedToSearchableText(payload.embeds);
+    assert.equal(text.includes("Recent Events"), true);
+    assert.equal(text.includes("Discodex Thread"), true);
+    assert.equal(text.includes("Usage"), true);
 });
 
 test("compact progress message summarizes file changes and tool usage", () => {
@@ -121,14 +139,15 @@ test("compact progress message summarizes file changes and tool usage", () => {
         8,
     );
 
-    const message = renderRunProgressMessage({
+    const payload = renderRunProgressMessage({
         state,
         status: "running",
         updateIntervalMs: 2500,
     });
 
-    assert.equal(message.includes("files completed:"), true);
-    assert.equal(message.includes("tool done: notion/search"), true);
+    const text = embedToSearchableText(payload.embeds);
+    assert.equal(text.includes("files completed:"), true);
+    assert.equal(text.includes("tool done: notion/search"), true);
 });
 
 test("running progress shows rolling last 5 lines only", () => {
@@ -138,17 +157,18 @@ test("running progress shows rolling last 5 lines only", () => {
         state.recent.push(`line-${index}`);
     }
 
-    const message = renderRunProgressMessage({
+    const payload = renderRunProgressMessage({
         state,
         status: "running",
         updateIntervalMs: 2500,
     });
 
-    assert.equal(message.includes("recent activity (last 5):"), true);
-    assert.equal(message.includes("line-0"), false);
-    assert.equal(message.includes("line-1"), false);
-    assert.equal(message.includes("line-2"), true);
-    assert.equal(message.includes("line-6"), true);
+    const text = embedToSearchableText(payload.embeds);
+    assert.equal(text.includes("Recent Activity"), true);
+    assert.equal(text.includes("line-0"), false);
+    assert.equal(text.includes("line-1"), false);
+    assert.equal(text.includes("line-2"), true);
+    assert.equal(text.includes("line-6"), true);
 });
 
 test("run progress log file includes full activity history", () => {

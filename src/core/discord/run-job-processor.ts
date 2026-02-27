@@ -27,7 +27,7 @@ import {
 import {
     createRunProgressState,
     createThrottledStatusUpdater,
-    getFailureReply,
+    getFailureEmbed,
     renderRunProgressLogFile,
     renderRunProgressMessage,
     resolveThreadOptions,
@@ -305,15 +305,16 @@ export function createRunJobProcessor(deps: {
                 await deps.codexProfileRuntime.getCodexClient(profileId);
 
             if (deps.runtimeConfig.DISCORD_PROGRESS_UPDATES_ENABLED) {
-                const progressMessage = await threadChannel.send(
-                    renderRunProgressMessage({
-                        state: progressState,
-                        status: "running",
-                        updateIntervalMs:
-                            deps.runtimeConfig
-                                .DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
-                    }),
-                );
+                const initialPayload = renderRunProgressMessage({
+                    state: progressState,
+                    status: "running",
+                    updateIntervalMs:
+                        deps.runtimeConfig
+                            .DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                });
+                const progressMessage = await threadChannel.send({
+                    embeds: initialPayload.embeds,
+                });
                 responseMessageIds.push(progressMessage.id);
                 progressUpdater = createThrottledStatusUpdater({
                     statusMessage: progressMessage,
@@ -353,13 +354,13 @@ export function createRunJobProcessor(deps: {
 
             progressState.usage = result.usage;
             if (progressUpdater) {
-                const completedContent = renderRunProgressMessage({
+                const completedPayload = renderRunProgressMessage({
                     state: progressState,
                     status: "completed",
                     updateIntervalMs:
                         deps.runtimeConfig.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
                 });
-                await progressUpdater.flushNow(completedContent);
+                await progressUpdater.flushNow(completedPayload);
                 const logFile = new AttachmentBuilder(
                     Buffer.from(
                         renderRunProgressLogFile({
@@ -374,7 +375,8 @@ export function createRunJobProcessor(deps: {
                     },
                 );
                 await progressUpdater.statusMessage.edit({
-                    content: completedContent,
+                    content: "",
+                    embeds: completedPayload.embeds,
                     attachments: [],
                     files: [logFile],
                 });
@@ -408,13 +410,13 @@ export function createRunJobProcessor(deps: {
             const reason = formatError(error);
             progressState.lastError = reason;
             if (progressUpdater) {
-                const failedContent = renderRunProgressMessage({
+                const failedPayload = renderRunProgressMessage({
                     state: progressState,
                     status: "failed",
                     updateIntervalMs:
                         deps.runtimeConfig.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
                 });
-                await progressUpdater.flushNow(failedContent);
+                await progressUpdater.flushNow(failedPayload);
                 const logFile = new AttachmentBuilder(
                     Buffer.from(
                         renderRunProgressLogFile({
@@ -429,7 +431,8 @@ export function createRunJobProcessor(deps: {
                     },
                 );
                 await progressUpdater.statusMessage.edit({
-                    content: failedContent,
+                    content: "",
+                    embeds: failedPayload.embeds,
                     attachments: [],
                     files: [logFile],
                 });
@@ -439,9 +442,10 @@ export function createRunJobProcessor(deps: {
                 error: reason,
             });
             await deps.stateStore.markRunJobFailed(messageId, reason);
-            const failureMessage = await threadChannel.send(
-                getFailureReply(reason, error),
-            );
+            const failureEmbed = getFailureEmbed(reason, error);
+            const failureMessage = await threadChannel.send({
+                embeds: [failureEmbed],
+            });
             responseMessageIds.push(failureMessage.id);
         } finally {
             if (cleanupDownloadedFiles) {

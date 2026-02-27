@@ -6,7 +6,7 @@ ENV PATH="$PNPM_HOME:$PATH"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 make g++ git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && corepack enable
+    && npm install --global pnpm
 
 WORKDIR /app
 
@@ -28,7 +28,7 @@ ENV PATH="$PNPM_HOME:$PATH"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && corepack enable \
+    && npm install --global pnpm \
     && npm install --global @openai/codex
 
 WORKDIR /app

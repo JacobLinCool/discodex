@@ -15,6 +15,13 @@ import {
 } from "./auth.js";
 import { truncateForDiscord } from "./bot-helpers.js";
 import type { CapabilityCheckArgs } from "./bot-manager.js";
+import {
+    EmbedColors,
+    errorEmbed,
+    infoEmbed,
+    successEmbed,
+    warningEmbed,
+} from "./embeds.js";
 import { resolveGuildCommandContext } from "./interaction-context.js";
 
 const AUTH_LOGIN_TIMEOUT_MS = 16 * 60 * 1000;
@@ -105,73 +112,111 @@ export function createAuthCommandHandler(deps: {
         }
     }
 
-    function renderAuthStatusMessage(input: {
+    function renderAuthStatusEmbed(input: {
         profileId: string;
         authFilePath: string;
         status: AuthStatus;
     }) {
-        const lines = [
-            "Auth status:",
-            `- profile_id: ${input.profileId}`,
-            `- auth_file: ${input.authFilePath}`,
-        ];
-
         if (input.status.state === "not_logged_in") {
-            lines.push("- status: not_logged_in");
-            lines.push(
-                `- detail: ${
-                    input.status.reason === "missing_auth_file"
-                        ? "auth.json file not found"
-                        : "access_token missing in auth.json"
-                }`,
+            const embed = errorEmbed("Authentication Status", "Not logged in");
+            embed.addFields(
+                {
+                    name: "Profile",
+                    value: input.profileId,
+                    inline: true,
+                },
+                {
+                    name: "Detail",
+                    value:
+                        input.status.reason === "missing_auth_file"
+                            ? "auth.json file not found"
+                            : "access_token missing in auth.json",
+                    inline: false,
+                },
             );
-            return truncateForDiscord(lines.join("\n"), 1800);
+            embed.setFooter({ text: "Run /auth login to authenticate" });
+            return embed;
         }
 
         if (input.status.state === "invalid_auth_file") {
-            lines.push("- status: auth_file_invalid");
-            lines.push(`- detail: ${input.status.reason}`);
-            return truncateForDiscord(lines.join("\n"), 1800);
+            const embed = errorEmbed(
+                "Authentication Status",
+                "Auth file is invalid",
+            );
+            embed.addFields(
+                {
+                    name: "Profile",
+                    value: input.profileId,
+                    inline: true,
+                },
+                {
+                    name: "Detail",
+                    value: input.status.reason,
+                    inline: false,
+                },
+            );
+            return embed;
         }
 
-        lines.push(
-            `- status: ${input.status.expired ? "logged_in (token expired)" : "logged_in"}`,
-        );
-        lines.push(`- email: ${input.status.email ?? "unknown"}`);
-        lines.push(`- plan: ${input.status.planType ?? "unknown"}`);
-        lines.push(`- account_id: ${input.status.accountId ?? "unknown"}`);
-        lines.push(
-            `- access_token_expires_at: ${input.status.expiresAtIso ?? "unknown"}`,
+        const color = input.status.expired
+            ? EmbedColors.Warning
+            : EmbedColors.Success;
+        const statusLabel = input.status.expired
+            ? "Logged in (token expired)"
+            : "Logged in";
+        const embed = infoEmbed("Authentication Status", statusLabel);
+        embed.setColor(color);
+        embed.addFields(
+            {
+                name: "Profile",
+                value: input.profileId,
+                inline: true,
+            },
+            {
+                name: "Email",
+                value: input.status.email ?? "unknown",
+                inline: true,
+            },
+            {
+                name: "Plan",
+                value: input.status.planType ?? "unknown",
+                inline: true,
+            },
+            {
+                name: "Expires At",
+                value: input.status.expiresAtIso ?? "unknown",
+                inline: true,
+            },
         );
         if (input.status.expired) {
-            lines.push(
-                "- recommendation: run `/auth login force:true` and verify with `/auth status`.",
-            );
+            embed.setFooter({
+                text: "Discodex | Run /auth login force:true to re-authorize",
+            });
         }
-
-        return truncateForDiscord(lines.join("\n"), 1800);
+        return embed;
     }
 
-    function renderDeviceAuthInstructions(input: {
+    function renderDeviceAuthEmbed(input: {
         verificationUrl: string | null;
         userCode: string | null;
     }) {
-        const lines = ["Device authorization is waiting for verification."];
-        lines.push(
-            `1. Open: ${input.verificationUrl ?? "https://auth.openai.com/codex/device"}`,
+        const url =
+            input.verificationUrl ?? "https://auth.openai.com/codex/device";
+        const embed = warningEmbed(
+            "Device Authorization",
+            [
+                `1. Open: [${url}](${url})`,
+                `2. Enter code: ${
+                    input.userCode
+                        ? `**\`${input.userCode}\`**`
+                        : "_(waiting for device code...)_"
+                }`,
+            ].join("\n"),
         );
-        lines.push(
-            `2. Enter code: ${
-                input.userCode
-                    ? `\`${input.userCode}\``
-                    : "(waiting for device code...)"
-            }`,
-        );
-        lines.push("");
-        lines.push(
-            "This message will update automatically after login succeeds or fails.",
-        );
-        return truncateForDiscord(lines.join("\n"), 1800);
+        embed.setFooter({
+            text: "Discodex | This message will update automatically",
+        });
+        return embed;
     }
 
     async function runCodexCommand(args: {
@@ -340,9 +385,12 @@ export function createAuthCommandHandler(deps: {
                     deps.runtimeConfig.DISCODEX_USE_SYSTEM_CODEX_HOME,
             })
         ) {
+            const embed = infoEmbed(
+                "Auth Disabled",
+                "Auth commands are disabled when `DISCODEX_MULTI_USER_ENABLED=false` and `DISCODEX_USE_SYSTEM_CODEX_HOME=true`.",
+            );
             await interaction.reply({
-                content:
-                    "Auth commands are disabled when `DISCODEX_MULTI_USER_ENABLED=false` and `DISCODEX_USE_SYSTEM_CODEX_HOME=true`.",
+                embeds: [embed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -358,8 +406,12 @@ export function createAuthCommandHandler(deps: {
             auditAllow: true,
         });
         if (!decision.allowed) {
+            const denyEmbed = warningEmbed(
+                "Permission Denied",
+                `You do not have the \`auth_manage_self\` capability: ${decision.reason}`,
+            );
             await interaction.reply({
-                content: `No bot permission for \`auth_manage_self\`: ${decision.reason}`,
+                embeds: [denyEmbed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -374,14 +426,19 @@ export function createAuthCommandHandler(deps: {
             try {
                 const authStatus = await readAuthStatus(profileId);
                 await interaction.reply({
-                    content: renderAuthStatusMessage(authStatus),
+                    embeds: [renderAuthStatusEmbed(authStatus)],
                     flags: ["Ephemeral"],
                 });
             } catch (error) {
-                await interaction.reply({
-                    content: truncateForDiscord(
+                const embed = errorEmbed(
+                    "Auth Status Failed",
+                    truncateForDiscord(
                         `Failed to read auth status: ${formatError(error)}`,
+                        1024,
                     ),
+                );
+                await interaction.reply({
+                    embeds: [embed],
                     flags: ["Ephemeral"],
                 });
             }
@@ -390,9 +447,12 @@ export function createAuthCommandHandler(deps: {
 
         if (subcommand === "logout") {
             if (deps.activeAuthLoginProfiles.has(profileId)) {
+                const embed = warningEmbed(
+                    "Login In Progress",
+                    "A login flow is already running for your profile. Wait for it to finish before logging out.",
+                );
                 await interaction.reply({
-                    content:
-                        "A login flow is already running for your profile. Wait for it to finish before logout.",
+                    embeds: [embed],
                     flags: ["Ephemeral"],
                 });
                 return;
@@ -405,29 +465,50 @@ export function createAuthCommandHandler(deps: {
                     timeoutMs: 30_000,
                 });
                 const authStatus = await readAuthStatus(profileId);
-                const lines = [
-                    logoutResult.ok ? "Logout completed." : "Logout failed.",
-                ];
-                if (logoutResult.output) {
-                    lines.push(
-                        `- cli: ${summarizeSingleLine(logoutResult.output, 300)}`,
+                if (logoutResult.ok) {
+                    const embed = successEmbed(
+                        "Logged Out",
+                        "You have been logged out successfully.",
                     );
+                    if (logoutResult.output) {
+                        embed.addFields({
+                            name: "CLI Output",
+                            value: summarizeSingleLine(logoutResult.output, 300),
+                            inline: false,
+                        });
+                    }
+                    await interaction.reply({
+                        embeds: [embed, renderAuthStatusEmbed(authStatus)],
+                        flags: ["Ephemeral"],
+                    });
+                } else {
+                    const embed = errorEmbed("Logout Failed");
+                    if (logoutResult.error) {
+                        embed.addFields({
+                            name: "Error",
+                            value: logoutResult.error,
+                            inline: false,
+                        });
+                    }
+                    if (logoutResult.output) {
+                        embed.addFields({
+                            name: "CLI Output",
+                            value: summarizeSingleLine(logoutResult.output, 300),
+                            inline: false,
+                        });
+                    }
+                    await interaction.reply({
+                        embeds: [embed, renderAuthStatusEmbed(authStatus)],
+                        flags: ["Ephemeral"],
+                    });
                 }
-                if (!logoutResult.ok && logoutResult.error) {
-                    lines.push(`- error: ${logoutResult.error}`);
-                }
-                lines.push("");
-                lines.push(renderAuthStatusMessage(authStatus));
-
-                await interaction.reply({
-                    content: truncateForDiscord(lines.join("\n"), 1800),
-                    flags: ["Ephemeral"],
-                });
             } catch (error) {
+                const embed = errorEmbed(
+                    "Logout Failed",
+                    truncateForDiscord(`${formatError(error)}`, 1024),
+                );
                 await interaction.reply({
-                    content: truncateForDiscord(
-                        `Logout failed: ${formatError(error)}`,
-                    ),
+                    embeds: [embed],
                     flags: ["Ephemeral"],
                 });
             }
@@ -438,9 +519,12 @@ export function createAuthCommandHandler(deps: {
             const force =
                 interaction.options.getBoolean("force", false) ?? false;
             if (deps.activeAuthLoginProfiles.has(profileId)) {
+                const embed = warningEmbed(
+                    "Login In Progress",
+                    "A login flow is already running for your profile. Wait for it to finish before starting another one.",
+                );
                 await interaction.reply({
-                    content:
-                        "A login flow is already running for your profile. Wait for it to finish before starting another one.",
+                    embeds: [embed],
                     flags: ["Ephemeral"],
                 });
                 return;
@@ -453,23 +537,29 @@ export function createAuthCommandHandler(deps: {
                         currentStatus.status.state === "logged_in" &&
                         !currentStatus.status.expired
                     ) {
+                        const alreadyEmbed = infoEmbed(
+                            "Already Logged In",
+                            "Use `/auth login force:true` to re-authorize.",
+                        );
                         await interaction.reply({
-                            content: truncateForDiscord(
-                                [
-                                    "Already logged in. Use `/auth login force:true` to re-authorize.",
-                                    "",
-                                    renderAuthStatusMessage(currentStatus),
-                                ].join("\n"),
-                            ),
+                            embeds: [
+                                alreadyEmbed,
+                                renderAuthStatusEmbed(currentStatus),
+                            ],
                             flags: ["Ephemeral"],
                         });
                         return;
                     }
                 } catch (error) {
-                    await interaction.reply({
-                        content: truncateForDiscord(
+                    const embed = errorEmbed(
+                        "Auth Status Failed",
+                        truncateForDiscord(
                             `Failed to read current auth status: ${formatError(error)}`,
+                            1024,
                         ),
+                    );
+                    await interaction.reply({
+                        embeds: [embed],
                         flags: ["Ephemeral"],
                     });
                     return;
@@ -479,7 +569,11 @@ export function createAuthCommandHandler(deps: {
             await interaction.deferReply({ ephemeral: true });
             deps.activeAuthLoginProfiles.add(profileId);
             try {
-                await interaction.editReply("Starting device authorization...");
+                const startingEmbed = infoEmbed(
+                    "Device Authorization",
+                    "Starting device authorization...",
+                );
+                await interaction.editReply({ embeds: [startingEmbed] });
                 let lastInfo = {
                     verificationUrl: null as string | null,
                     userCode: null as string | null,
@@ -495,73 +589,78 @@ export function createAuthCommandHandler(deps: {
                         }
                         lastInfo = info;
                         void interaction
-                            .editReply(renderDeviceAuthInstructions(info))
+                            .editReply({
+                                embeds: [renderDeviceAuthEmbed(info)],
+                            })
                             .catch(() => undefined);
                     },
                 });
 
                 if (loginResult.status === "timeout") {
-                    await interaction.editReply(
-                        truncateForDiscord(
-                            [
-                                "Device authorization timed out after 16 minutes.",
-                                "Run `/auth login` again and verify with `/auth status`.",
-                            ].join("\n"),
-                        ),
+                    const embed = errorEmbed(
+                        "Authorization Timed Out",
+                        "Device authorization timed out after 16 minutes.",
                     );
+                    embed.addFields({
+                        name: "What to Try",
+                        value: "Run `/auth login` again and verify with `/auth status`.",
+                        inline: false,
+                    });
+                    await interaction.editReply({ embeds: [embed] });
                     return;
                 }
 
                 if (loginResult.status === "failed") {
-                    const lines = [
-                        "Device authorization failed.",
-                        `- error: ${loginResult.error ?? "unknown error"}`,
-                    ];
+                    const embed = errorEmbed(
+                        "Authorization Failed",
+                        loginResult.error ?? "Unknown error",
+                    );
                     if (
                         loginResult.info.userCode ||
                         loginResult.info.verificationUrl
                     ) {
-                        lines.push(
-                            `- latest_code: ${
-                                loginResult.info.userCode ?? "(not available)"
-                            }`,
-                        );
-                        lines.push(
-                            `- verification_url: ${
-                                loginResult.info.verificationUrl ??
-                                "https://auth.openai.com/codex/device"
-                            }`,
+                        embed.addFields(
+                            {
+                                name: "Latest Code",
+                                value:
+                                    loginResult.info.userCode ??
+                                    "(not available)",
+                                inline: true,
+                            },
+                            {
+                                name: "Verification URL",
+                                value:
+                                    loginResult.info.verificationUrl ??
+                                    "https://auth.openai.com/codex/device",
+                                inline: true,
+                            },
                         );
                     }
                     if (loginResult.output) {
-                        lines.push(
-                            `- cli: ${summarizeSingleLine(loginResult.output, 400)}`,
-                        );
+                        embed.addFields({
+                            name: "CLI Output",
+                            value: summarizeSingleLine(loginResult.output, 400),
+                            inline: false,
+                        });
                     }
-                    await interaction.editReply(
-                        truncateForDiscord(lines.join("\n"), 1800),
-                    );
+                    await interaction.editReply({ embeds: [embed] });
                     return;
                 }
 
                 const authStatus = await readAuthStatus(profileId);
-                await interaction.editReply(
-                    truncateForDiscord(
-                        [
-                            "Device authorization completed.",
-                            "",
-                            renderAuthStatusMessage(authStatus),
-                        ].join("\n"),
-                        1800,
-                    ),
+                const doneEmbed = successEmbed(
+                    "Authorization Complete",
+                    "Device authorization completed successfully.",
                 );
+                await interaction.editReply({
+                    embeds: [doneEmbed, renderAuthStatusEmbed(authStatus)],
+                });
             } catch (error) {
-                await interaction.editReply(
-                    truncateForDiscord(
-                        `Login failed: ${formatError(error)}`,
-                        1800,
-                    ),
+                const embed = errorEmbed(
+                    "Login Failed",
+                    truncateForDiscord(`${formatError(error)}`, 1024),
                 );
+                await interaction.editReply({ embeds: [embed] });
             } finally {
                 deps.activeAuthLoginProfiles.delete(profileId);
             }
@@ -569,7 +668,7 @@ export function createAuthCommandHandler(deps: {
         }
 
         await interaction.reply({
-            content: `Unsupported /auth subcommand: ${subcommand}`,
+            embeds: [warningEmbed("Unknown Subcommand", `Unsupported \`/auth\` subcommand: \`${subcommand}\``)],
             flags: ["Ephemeral"],
         });
     };

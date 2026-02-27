@@ -2,6 +2,7 @@ import { PermissionFlagsBits, type Client, type Message } from "discord.js";
 import { formatError } from "../errors.js";
 import type { BotStateStore, GuildInstallation } from "../storage/state.js";
 import { truncateForDiscord } from "./bot-helpers.js";
+import { errorEmbed } from "./embeds.js";
 
 type ManagerControllerLike = {
     handleManagerActionButton: (
@@ -57,14 +58,23 @@ export function registerBotEventHandlers(args: {
             });
 
             if (interaction.isRepliable()) {
+                const embed = errorEmbed(
+                    "Unexpected Error",
+                    truncateForDiscord(reason, 1024),
+                );
+                embed.addFields({
+                    name: "What to Try",
+                    value: "If this persists, contact a server admin.",
+                    inline: false,
+                });
                 if (interaction.replied || interaction.deferred) {
                     await interaction.followUp({
-                        content: `Error: ${truncateForDiscord(reason, 1200)}`,
+                        embeds: [embed],
                         flags: ["Ephemeral"],
                     });
                 } else {
                     await interaction.reply({
-                        content: `Error: ${truncateForDiscord(reason, 1200)}`,
+                        embeds: [embed],
                         flags: ["Ephemeral"],
                     });
                 }

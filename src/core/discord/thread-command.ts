@@ -16,10 +16,16 @@ import type {
 import type { ManagedWorkspaceRuntime } from "../workspace/managed-workspace.js";
 import {
     parseWorktreeNameInput,
-    renderThreadSettings,
+    renderThreadSettingsEmbed,
     truncateForDiscord,
 } from "./bot-helpers.js";
 import type { CapabilityCheckArgs } from "./bot-manager.js";
+import {
+    errorEmbed,
+    infoEmbed,
+    successEmbed,
+    warningEmbed,
+} from "./embeds.js";
 import { resolveGuildCommandContext } from "./interaction-context.js";
 
 type ResolveProjectFromThreadChannel = (
@@ -55,8 +61,12 @@ export function createThreadCommandHandler(deps: {
 
         const channel = interaction.channel;
         if (!channel || !channel.isThread()) {
+            const embed = warningEmbed(
+                "Thread Required",
+                "Use this command inside a project thread.",
+            );
             await interaction.reply({
-                content: "Use this command inside a project thread.",
+                embeds: [embed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -67,9 +77,12 @@ export function createThreadCommandHandler(deps: {
             channel,
         );
         if (!resolved) {
+            const embed = warningEmbed(
+                "Not a Project Thread",
+                "This thread is not under a managed Discodex project forum channel.",
+            );
             await interaction.reply({
-                content:
-                    "This thread is not under a managed Discodex project forum channel.",
+                embeds: [embed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -91,7 +104,7 @@ export function createThreadCommandHandler(deps: {
 
         if (!requiredCapability) {
             await interaction.reply({
-                content: `Unsupported /thread subcommand: ${subcommand}`,
+                embeds: [warningEmbed("Unknown Subcommand", `Unsupported \`/thread\` subcommand: \`${subcommand}\``)],
                 flags: ["Ephemeral"],
             });
             return;
@@ -107,8 +120,12 @@ export function createThreadCommandHandler(deps: {
             auditAllow: true,
         });
         if (!decision.allowed) {
+            const denyEmbed = warningEmbed(
+                "Permission Denied",
+                `You do not have the \`${requiredCapability}\` capability: ${decision.reason}`,
+            );
             await interaction.reply({
-                content: `No bot permission for \`${requiredCapability}\`: ${decision.reason}`,
+                embeds: [denyEmbed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -119,22 +136,25 @@ export function createThreadCommandHandler(deps: {
                 channel.id,
             );
             if (!settings) {
+                const embed = warningEmbed(
+                    "Settings Not Found",
+                    "Thread settings were not found. Try sending a message first to initialize the thread.",
+                );
                 await interaction.reply({
-                    content: "Thread settings were not found.",
+                    embeds: [embed],
                     flags: ["Ephemeral"],
                 });
                 return;
             }
 
+            const settingsEmbed = renderThreadSettingsEmbed(
+                settings,
+                resolved.project,
+                deps.runtimeConfig,
+                deps.workspaceRuntime,
+            );
             await interaction.reply({
-                content: truncateForDiscord(
-                    renderThreadSettings(
-                        settings,
-                        resolved.project,
-                        deps.runtimeConfig,
-                        deps.workspaceRuntime,
-                    ),
-                ),
+                embeds: [settingsEmbed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -178,8 +198,12 @@ export function createThreadCommandHandler(deps: {
                 worktreeName !== undefined;
 
             if (!hasAnyInput) {
+                const embed = warningEmbed(
+                    "No Changes",
+                    "Provide at least one setting field to update.",
+                );
                 await interaction.reply({
-                    content: "Provide at least one setting field to update.",
+                    embeds: [embed],
                     flags: ["Ephemeral"],
                 });
                 return;
@@ -192,8 +216,12 @@ export function createThreadCommandHandler(deps: {
                         worktreeName,
                     });
                 } catch (error) {
+                    const embed = errorEmbed(
+                        "Invalid Worktree",
+                        `\`${worktreeName}\`: ${formatError(error)}`,
+                    );
                     await interaction.reply({
-                        content: `Invalid worktree_name: ${formatError(error)}`,
+                        embeds: [embed],
                         flags: ["Ephemeral"],
                     });
                     return;
@@ -208,8 +236,12 @@ export function createThreadCommandHandler(deps: {
             if (typeof model === "string") input.model = model;
             if (typeof rawReasoningEffort === "string") {
                 if (!isModelReasoningEffort(rawReasoningEffort)) {
+                    const embed = errorEmbed(
+                        "Invalid Value",
+                        `\`${rawReasoningEffort}\` is not a valid reasoning_effort.`,
+                    );
                     await interaction.reply({
-                        content: `Invalid reasoning_effort: ${rawReasoningEffort}`,
+                        embeds: [embed],
                         flags: ["Ephemeral"],
                     });
                     return;
@@ -218,8 +250,12 @@ export function createThreadCommandHandler(deps: {
             }
             if (typeof rawApprovalPolicy === "string") {
                 if (!isApprovalMode(rawApprovalPolicy)) {
+                    const embed = errorEmbed(
+                        "Invalid Value",
+                        `\`${rawApprovalPolicy}\` is not a valid approval_policy.`,
+                    );
                     await interaction.reply({
-                        content: `Invalid approval_policy: ${rawApprovalPolicy}`,
+                        embeds: [embed],
                         flags: ["Ephemeral"],
                     });
                     return;
@@ -228,8 +264,12 @@ export function createThreadCommandHandler(deps: {
             }
             if (typeof rawSandboxMode === "string") {
                 if (!isSandboxMode(rawSandboxMode)) {
+                    const embed = errorEmbed(
+                        "Invalid Value",
+                        `\`${rawSandboxMode}\` is not a valid sandbox_mode.`,
+                    );
                     await interaction.reply({
-                        content: `Invalid sandbox_mode: ${rawSandboxMode}`,
+                        embeds: [embed],
                         flags: ["Ephemeral"],
                     });
                     return;
@@ -238,8 +278,12 @@ export function createThreadCommandHandler(deps: {
             }
             if (typeof rawWebSearchMode === "string") {
                 if (!isWebSearchMode(rawWebSearchMode)) {
+                    const embed = errorEmbed(
+                        "Invalid Value",
+                        `\`${rawWebSearchMode}\` is not a valid web_search_mode.`,
+                    );
                     await interaction.reply({
-                        content: `Invalid web_search_mode: ${rawWebSearchMode}`,
+                        embeds: [embed],
                         flags: ["Ephemeral"],
                     });
                     return;
@@ -254,15 +298,16 @@ export function createThreadCommandHandler(deps: {
             }
 
             const settings = await deps.stateStore.setThreadSettings(input);
+            const updatedEmbed = renderThreadSettingsEmbed(
+                settings,
+                resolved.project,
+                deps.runtimeConfig,
+                deps.workspaceRuntime,
+            );
+            updatedEmbed.setTitle("Thread Settings Updated");
+            updatedEmbed.setColor(0x57f287); // success green
             await interaction.reply({
-                content: truncateForDiscord(
-                    `Thread settings updated.\n\n${renderThreadSettings(
-                        settings,
-                        resolved.project,
-                        deps.runtimeConfig,
-                        deps.workspaceRuntime,
-                    )}`,
-                ),
+                embeds: [updatedEmbed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -270,9 +315,12 @@ export function createThreadCommandHandler(deps: {
 
         if (subcommand === "pause") {
             await deps.stateStore.setProjectThreadStatus(channel.id, "paused");
+            const embed = warningEmbed(
+                "Thread Paused",
+                "New messages will not trigger Discodex until you run `/thread resume`.",
+            );
             await interaction.reply({
-                content:
-                    "Thread paused. New messages will not trigger Discodex until `/thread resume`.",
+                embeds: [embed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -280,8 +328,12 @@ export function createThreadCommandHandler(deps: {
 
         if (subcommand === "resume") {
             await deps.stateStore.setProjectThreadStatus(channel.id, "active");
+            const embed = successEmbed(
+                "Thread Resumed",
+                "Discodex will now process new messages in this thread.",
+            );
             await interaction.reply({
-                content: "Thread resumed.",
+                embeds: [embed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -292,9 +344,12 @@ export function createThreadCommandHandler(deps: {
                 channel.id,
                 null,
             );
+            const embed = infoEmbed(
+                "Context Reset",
+                "The next message in this thread will start a new Discodex conversation.",
+            );
             await interaction.reply({
-                content:
-                    "Thread Discodex context reset. Next message starts a new Discodex thread.",
+                embeds: [embed],
                 flags: ["Ephemeral"],
             });
             return;

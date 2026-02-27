@@ -2,12 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MissingCodexAuthError } from "../src/core/codex-home.js";
 import {
-    getFailureReply,
-    getManagerPlanningFailureReply,
+    getFailureEmbed,
+    getManagerPlanningFailureEmbed,
 } from "../src/core/discord/bot-helpers.js";
 
+function embedToText(embed: { data: { title?: string; description?: string; fields?: Array<{ name: string; value: string }> } }) {
+    const parts = [embed.data.title ?? "", embed.data.description ?? ""];
+    for (const f of embed.data.fields ?? []) {
+        parts.push(f.name, f.value);
+    }
+    return parts.join(" ");
+}
+
 test("manager planning failure prompts /auth login when auth is missing", () => {
-    const reply = getManagerPlanningFailureReply(
+    const embed = getManagerPlanningFailureEmbed(
         new MissingCodexAuthError({
             profileId: "default",
             profileKind: "default",
@@ -17,18 +25,20 @@ test("manager planning failure prompts /auth login when auth is missing", () => 
         }),
     );
 
-    assert.match(reply, /\/auth login/);
-    assert.match(reply, /Codex is not logged in/);
+    const text = embedToText(embed);
+    assert.match(text, /\/auth login/);
+    assert.match(text, /not logged in/i);
 });
 
 test("manager planning failure keeps generic error reply for non-auth errors", () => {
-    const reply = getManagerPlanningFailureReply(new Error("boom"));
-    assert.match(reply, /^Manager planning failed:/);
-    assert.match(reply, /boom/);
+    const embed = getManagerPlanningFailureEmbed(new Error("boom"));
+    const text = embedToText(embed);
+    assert.match(text, /Manager Planning Failed/);
+    assert.match(text, /boom/);
 });
 
 test("thread failure prompts /auth login when auth is missing", () => {
-    const reply = getFailureReply(
+    const embed = getFailureEmbed(
         "raw error",
         new MissingCodexAuthError({
             profileId: "123",
@@ -39,6 +49,7 @@ test("thread failure prompts /auth login when auth is missing", () => {
         }),
     );
 
-    assert.match(reply, /\/auth login/);
-    assert.match(reply, /cannot process this thread message/);
+    const text = embedToText(embed);
+    assert.match(text, /\/auth login/);
+    assert.match(text, /not logged in/i);
 });

@@ -26,6 +26,7 @@ import {
     type CapabilityCheckArgs,
 } from "./bot-manager.js";
 import { buildApplicationCommands } from "./commands.js";
+import { infoEmbed, warningEmbed } from "./embeds.js";
 import { registerBotEventHandlers } from "./event-handlers.js";
 import { createRunJobProcessor } from "./run-job-processor.js";
 import { createThreadCommandHandler } from "./thread-command.js";
@@ -121,12 +122,16 @@ export function startBot(config: AppConfig) {
         }
         unauthorizedNoticeCooldown.set(key, now);
 
-        const reply = await args.message.reply(
-            truncateForDiscord(
-                `No bot permission for \`${args.capability}\`: ${args.reason}`,
-                300,
-            ),
+        const embed = warningEmbed(
+            "Permission Denied",
+            `You do not have the \`${args.capability}\` capability: ${args.reason}`,
         );
+        embed.addFields({
+            name: "What to Try",
+            value: "Contact a server admin if you believe this is incorrect.",
+            inline: false,
+        });
+        const reply = await args.message.reply({ embeds: [embed] });
 
         setTimeout(() => {
             reply.delete().catch(() => undefined);
@@ -228,7 +233,7 @@ export function startBot(config: AppConfig) {
                 break;
             default:
                 await interaction.reply({
-                    content: `Unsupported command: ${interaction.commandName}`,
+                    embeds: [warningEmbed("Unknown Command", `Unsupported command: \`${interaction.commandName}\``)],
                     flags: ["Ephemeral"],
                 });
         }
@@ -264,23 +269,29 @@ export function startBot(config: AppConfig) {
         }
 
         if (context.project.status !== "active") {
-            await message.reply(
-                "Project is archived. This thread is read-only.",
+            const embed = infoEmbed(
+                "Project Archived",
+                "This project is archived. The thread is read-only.",
             );
+            await message.reply({ embeds: [embed] });
             return;
         }
 
         if (context.projectThread.status === "paused") {
-            await message.reply(
-                "Thread is paused. Use `/thread resume` to continue.",
+            const embed = warningEmbed(
+                "Thread Paused",
+                "This thread is paused. Use `/thread resume` to continue.",
             );
+            await message.reply({ embeds: [embed] });
             return;
         }
 
         if (context.projectThread.status === "archived") {
-            await message.reply(
-                "Thread is archived and cannot accept new Discodex runs.",
+            const embed = infoEmbed(
+                "Thread Archived",
+                "This thread is archived and cannot accept new Discodex runs.",
             );
+            await message.reply({ embeds: [embed] });
             return;
         }
 

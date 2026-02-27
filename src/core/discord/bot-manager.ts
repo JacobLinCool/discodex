@@ -42,13 +42,19 @@ import {
     buildManagerPrompt,
     formatError,
     formatRoleMention,
-    getManagerPlanningFailureReply,
+    getManagerPlanningFailureEmbed,
     isInteractionAdmin,
     parseManagerActionCustomId,
     slugifyProjectName,
     summarizeActions,
     truncateForDiscord,
 } from "./bot-helpers.js";
+import {
+    errorEmbed,
+    infoEmbed,
+    successEmbed,
+    warningEmbed,
+} from "./embeds.js";
 import { resolveGuildCommandContext } from "./interaction-context.js";
 import {
     isMutatingAction,
@@ -187,29 +193,41 @@ export function createManagerController(deps: ManagerControllerDeps) {
             ...DEFAULT_USER_POLICY,
         });
 
-        await managerChannel.send(
-            [
-                "Discodex manager initialized.",
-                `- admin role: ${formatRoleMention(adminRoleId)}`,
-                `- user role: ${formatRoleMention(userRoleId)}`,
-                "",
-                "Default user policy:",
-                "- thread_chat: on",
-                "- thread_settings_view: on",
-                "- auth_manage_self: on",
-                "- all other capabilities: off",
-                "",
-                "You can ask things like:",
-                "- create a project named API with a new git repository",
-                "- create a project named API by cloning https://github.com/org/repo.git",
-                "- create worktree feature-x for project API on branch feat/feature-x",
-                "- list worktrees for project API",
-                "- list projects",
-                "- archive project <name>",
-                "",
-                "Mutating actions require confirmation buttons.",
-            ].join("\n"),
+        const welcomeEmbed = infoEmbed(
+            "Discodex Manager Initialized",
+            "This channel is the manager control plane for Discodex. Send natural-language requests here to manage projects and worktrees.",
         );
+        welcomeEmbed.addFields(
+            {
+                name: "Admin Role",
+                value: formatRoleMention(adminRoleId),
+                inline: true,
+            },
+            {
+                name: "User Role",
+                value: formatRoleMention(userRoleId),
+                inline: true,
+            },
+            {
+                name: "Default Policy",
+                value: "thread_chat: on, thread_settings_view: on, auth_manage_self: on, all others: off",
+                inline: false,
+            },
+            {
+                name: "Getting Started",
+                value: [
+                    "Try asking:",
+                    '- "create a project named API with a new git repository"',
+                    '- "create a project by cloning https://github.com/org/repo.git"',
+                    '- "create worktree feature-x on branch feat/feature-x"',
+                    '- "list projects"',
+                    "",
+                    "Mutating actions require confirmation buttons.",
+                ].join("\n"),
+                inline: false,
+            },
+        );
+        await managerChannel.send({ embeds: [welcomeEmbed] });
 
         return installation;
     }
@@ -302,11 +320,16 @@ export function createManagerController(deps: ManagerControllerDeps) {
             context: "manager_channel_message",
         });
         if (!useDecision.allowed) {
-            await message.reply(
-                truncateForDiscord(
-                    `No bot permission for \`manager_use\`: ${useDecision.reason}`,
-                ),
+            const embed = warningEmbed(
+                "Permission Denied",
+                `You do not have the \`manager_use\` capability: ${useDecision.reason}`,
             );
+            embed.addFields({
+                name: "What to Try",
+                value: "Contact a server admin if you believe this is incorrect.",
+                inline: false,
+            });
+            await message.reply({ embeds: [embed] });
             return;
         }
 
@@ -340,7 +363,9 @@ export function createManagerController(deps: ManagerControllerDeps) {
                     messageId: message.id,
                     error: reason,
                 });
-                await message.reply(getManagerPlanningFailureReply(error));
+                await message.reply({
+                    embeds: [getManagerPlanningFailureEmbed(error)],
+                });
                 return;
             }
 
@@ -388,11 +413,16 @@ export function createManagerController(deps: ManagerControllerDeps) {
                     context: "manager_channel_mutation_proposal",
                 });
                 if (!mutateDecision.allowed) {
-                    await message.reply(
-                        truncateForDiscord(
-                            `No bot permission for \`manager_mutate\`: ${mutateDecision.reason}`,
-                        ),
+                    const embed = warningEmbed(
+                        "Permission Denied",
+                        `You do not have the \`manager_mutate\` capability: ${mutateDecision.reason}`,
                     );
+                    embed.addFields({
+                        name: "What to Try",
+                        value: "Contact a server admin to grant mutation permissions.",
+                        inline: false,
+                    });
+                    await message.reply({ embeds: [embed] });
                     return;
                 }
             }
@@ -414,29 +444,42 @@ export function createManagerController(deps: ManagerControllerDeps) {
                 expiresAt: Date.now() + deps.config.MANAGER_ACTION_EXPIRES_MS,
             });
 
+            const actionCount = plan.actions.length;
             const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
                 new ButtonBuilder()
                     .setCustomId(
                         buildManagerActionCustomId("confirm", managerAction.id),
                     )
-                    .setLabel("Confirm")
+                    .setLabel(
+                        `Execute ${actionCount} Action${actionCount !== 1 ? "s" : ""}`,
+                    )
                     .setStyle(ButtonStyle.Success),
                 new ButtonBuilder()
                     .setCustomId(
                         buildManagerActionCustomId("cancel", managerAction.id),
                     )
-                    .setLabel("Cancel")
-                    .setStyle(ButtonStyle.Secondary),
+                    .setLabel("Discard")
+                    .setStyle(ButtonStyle.Danger),
             );
 
+            const expiresInMinutes = Math.round(
+                deps.config.MANAGER_ACTION_EXPIRES_MS / 60_000,
+            );
+            const proposalEmbed = infoEmbed(
+                "Proposed Actions",
+                `${actionCount} action${actionCount !== 1 ? "s" : ""} require confirmation`,
+            );
+            proposalEmbed.addFields({
+                name: "Actions",
+                value: truncateForDiscord(summarizeActions(plan.actions), 1024),
+                inline: false,
+            });
+            proposalEmbed.setFooter({
+                text: `Action ID: ${managerAction.id} | Expires in ${expiresInMinutes} minutes`,
+            });
+
             const confirmation = await message.reply({
-                content: [
-                    "Proposed manager actions:",
-                    summarizeActions(plan.actions),
-                    "",
-                    `Action ID: ${managerAction.id}`,
-                    "Click confirm to execute.",
-                ].join("\n"),
+                embeds: [proposalEmbed],
                 components: [row],
             });
             await deps.stateStore.setManagerActionConfirmationMessageId(
@@ -570,10 +613,31 @@ export function createManagerController(deps: ManagerControllerDeps) {
                             createdBy: args.record.requestedBy,
                         });
 
+                        const projectWelcome = successEmbed(
+                            `Welcome to ${project.name}`,
+                            "This forum channel is managed by Discodex.",
+                        );
+                        projectWelcome.addFields(
+                            {
+                                name: "Getting Started",
+                                value: "Create a new post to start a collaborative AI thread.",
+                                inline: false,
+                            },
+                            {
+                                name: "Thread Settings",
+                                value: "Use `/thread settings set` to configure model, sandbox, etc.",
+                                inline: false,
+                            },
+                            {
+                                name: "Workspace",
+                                value: `\`${project.workspaceId}\``,
+                                inline: false,
+                            },
+                        );
                         await created.threads.create({
                             name: "Welcome",
                             message: {
-                                content: `Project initialized: **${project.name}**\nCreate a post to start a stateful Discodex thread.`,
+                                embeds: [projectWelcome],
                             },
                         });
 
@@ -830,7 +894,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
             !interaction.guild
         ) {
             await interaction.reply({
-                content: "This action can only run in a guild.",
+                embeds: [warningEmbed("Guild Required", "This action can only run in a guild.")],
                 flags: ["Ephemeral"],
             });
             return;
@@ -841,7 +905,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         );
         if (!installation) {
             await interaction.reply({
-                content: "Guild is not initialized. Run /init first.",
+                embeds: [warningEmbed("Not Initialized", "Guild is not initialized. Run `/init` first.")],
                 flags: ["Ephemeral"],
             });
             return;
@@ -849,8 +913,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
 
         if (interaction.channelId !== installation.managerChannelId) {
             await interaction.reply({
-                content:
-                    "Manager action buttons can only be used in the manager channel.",
+                embeds: [warningEmbed("Wrong Channel", "Manager action buttons can only be used in the manager channel.")],
                 flags: ["Ephemeral"],
             });
             return;
@@ -861,7 +924,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         );
         if (!managerAction) {
             await interaction.reply({
-                content: "Manager action record not found.",
+                embeds: [warningEmbed("Action Not Found", "Manager action record not found.")],
                 flags: ["Ephemeral"],
             });
             return;
@@ -869,7 +932,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
 
         if (managerAction.guildId !== interaction.guildId) {
             await interaction.reply({
-                content: "This manager action belongs to another guild.",
+                embeds: [warningEmbed("Wrong Guild", "This manager action belongs to another guild.")],
                 flags: ["Ephemeral"],
             });
             return;
@@ -877,7 +940,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
 
         if (managerAction.status !== "pending_confirmation") {
             await interaction.reply({
-                content: `Manager action already finalized with status: ${managerAction.status}`,
+                embeds: [infoEmbed("Already Finalized", `This action has already been finalized with status: **${managerAction.status}**.`)],
                 flags: ["Ephemeral"],
             });
             return;
@@ -886,7 +949,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         if (managerAction.expiresAt <= Date.now()) {
             await deps.stateStore.expireManagerActions();
             await interaction.reply({
-                content: "Manager action expired. Please submit a new request.",
+                embeds: [warningEmbed("Action Expired", "This action has expired. Please submit a new request.")],
                 flags: ["Ephemeral"],
             });
             return;
@@ -906,8 +969,12 @@ export function createManagerController(deps: ManagerControllerDeps) {
                 auditAllow: true,
             });
             if (!cancelDecision.allowed) {
+                const denyEmbed = warningEmbed(
+                    "Permission Denied",
+                    `You do not have the \`manager_mutate\` capability: ${cancelDecision.reason}`,
+                );
                 await interaction.reply({
-                    content: `No bot permission for \`manager_mutate\`: ${cancelDecision.reason}`,
+                    embeds: [denyEmbed],
                     flags: ["Ephemeral"],
                 });
                 return;
@@ -918,8 +985,16 @@ export function createManagerController(deps: ManagerControllerDeps) {
 
         if (parsed.decision === "cancel") {
             await deps.stateStore.markManagerActionRejected(managerAction.id);
+            const cancelledEmbed = warningEmbed(
+                "Actions Discarded",
+                "The proposed actions have been cancelled and will not be executed.",
+            );
+            cancelledEmbed.setFooter({
+                text: `Action ID: ${managerAction.id}`,
+            });
             await interaction.message.edit({
-                content: `${interaction.message.content}\n\nAction cancelled.`,
+                content: "",
+                embeds: [cancelledEmbed],
                 components: [],
             });
             return;
@@ -928,7 +1003,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         const guild = interaction.guild;
         if (!guild) {
             await interaction.reply({
-                content: "Guild context is unavailable.",
+                embeds: [errorEmbed("Error", "Guild context is unavailable.")],
                 flags: ["Ephemeral"],
             });
             return;
@@ -944,8 +1019,16 @@ export function createManagerController(deps: ManagerControllerDeps) {
                 managerAction.id,
                 "invalid plan payload",
             );
+            const invalidPlanEmbed = errorEmbed(
+                "Actions Failed",
+                "Invalid plan payload. The action could not be parsed.",
+            );
+            invalidPlanEmbed.setFooter({
+                text: `Action ID: ${managerAction.id}`,
+            });
             await interaction.message.edit({
-                content: `${interaction.message.content}\n\nAction failed: invalid plan payload.`,
+                content: "",
+                embeds: [invalidPlanEmbed],
                 components: [],
             });
             return;
@@ -967,8 +1050,12 @@ export function createManagerController(deps: ManagerControllerDeps) {
             auditAllow: true,
         });
         if (!decision.allowed) {
+            const denyEmbed = warningEmbed(
+                "Permission Denied",
+                `You do not have the \`${requiredCapability}\` capability: ${decision.reason}`,
+            );
             await interaction.followUp({
-                content: `No bot permission for \`${requiredCapability}\`: ${decision.reason}`,
+                embeds: [denyEmbed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -985,8 +1072,18 @@ export function createManagerController(deps: ManagerControllerDeps) {
             });
             await deps.stateStore.markManagerActionExecuted(managerAction.id);
 
+            const executedEmbed = successEmbed("Actions Executed");
+            executedEmbed.addFields({
+                name: "Results",
+                value: truncateForDiscord(lines.join("\n"), 1024),
+                inline: false,
+            });
+            executedEmbed.setFooter({
+                text: `Action ID: ${managerAction.id}`,
+            });
             await interaction.message.edit({
-                content: `${interaction.message.content}\n\nExecuted:\n${truncateForDiscord(lines.join("\n"), 1500)}`,
+                content: "",
+                embeds: [executedEmbed],
                 components: [],
             });
         } catch (error) {
@@ -995,8 +1092,16 @@ export function createManagerController(deps: ManagerControllerDeps) {
                 managerAction.id,
                 reason,
             );
+            const failedEmbed = errorEmbed(
+                "Actions Failed",
+                truncateForDiscord(reason, 1024),
+            );
+            failedEmbed.setFooter({
+                text: `Action ID: ${managerAction.id}`,
+            });
             await interaction.message.edit({
-                content: `${interaction.message.content}\n\nExecution failed:\n\`\`\`\n${truncateForDiscord(reason, 1000)}\n\`\`\``,
+                content: "",
+                embeds: [failedEmbed],
                 components: [],
             });
         }
@@ -1005,7 +1110,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
     async function handleInitCommand(interaction: ChatInputCommandInteraction) {
         if (!interaction.inGuild() || !interaction.guild) {
             await interaction.reply({
-                content: "`/init` can only be used in a guild.",
+                embeds: [warningEmbed("Guild Required", "`/init` can only be used in a guild.")],
                 flags: ["Ephemeral"],
             });
             return;
@@ -1013,8 +1118,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
 
         if (!isInteractionAdmin(interaction)) {
             await interaction.reply({
-                content:
-                    "You need Manage Server or Administrator permission to run /init.",
+                embeds: [warningEmbed("Permission Denied", "You need **Manage Server** or **Administrator** permission to run `/init`.")],
                 flags: ["Ephemeral"],
             });
             return;
@@ -1026,15 +1130,30 @@ export function createManagerController(deps: ManagerControllerDeps) {
             interaction.guild,
         );
 
-        await interaction.editReply(
-            [
-                "Discodex initialization complete.",
-                `- category: <#${installation.categoryId}>`,
-                `- manager channel: <#${installation.managerChannelId}>`,
-                `- admin role: ${formatRoleMention(installation.adminRoleId)}`,
-                `- user role: ${formatRoleMention(installation.userRoleId)}`,
-            ].join("\n"),
+        const initEmbed = successEmbed("Discodex Initialized");
+        initEmbed.addFields(
+            {
+                name: "Category",
+                value: `<#${installation.categoryId}>`,
+                inline: true,
+            },
+            {
+                name: "Manager Channel",
+                value: `<#${installation.managerChannelId}>`,
+                inline: true,
+            },
+            {
+                name: "Admin Role",
+                value: formatRoleMention(installation.adminRoleId),
+                inline: true,
+            },
+            {
+                name: "User Role",
+                value: formatRoleMention(installation.userRoleId),
+                inline: true,
+            },
         );
+        await interaction.editReply({ embeds: [initEmbed] });
     }
 
     async function handleManagerCommand(
@@ -1058,8 +1177,12 @@ export function createManagerController(deps: ManagerControllerDeps) {
             auditAllow: true,
         });
         if (!debugDecision.allowed) {
+            const denyEmbed = warningEmbed(
+                "Permission Denied",
+                `You do not have the \`manager_debug_toggle\` capability: ${debugDecision.reason}`,
+            );
             await interaction.reply({
-                content: `No bot permission for \`manager_debug_toggle\`: ${debugDecision.reason}`,
+                embeds: [denyEmbed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -1068,7 +1191,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         const subcommand = interaction.options.getSubcommand();
         if (subcommand !== "debug") {
             await interaction.reply({
-                content: `Unsupported /manager subcommand: ${subcommand}`,
+                embeds: [warningEmbed("Unknown Subcommand", `Unsupported \`/manager\` subcommand: \`${subcommand}\``)],
                 flags: ["Ephemeral"],
             });
             return;
@@ -1078,8 +1201,17 @@ export function createManagerController(deps: ManagerControllerDeps) {
         const enabled = mode === "on";
         await deps.stateStore.setGuildManagerDebugEnabled(guildId, enabled);
 
+        const debugEmbed = enabled
+            ? successEmbed(
+                  "Debug Enabled",
+                  "Manager debug output is now enabled. Schema payloads will be shown.",
+              )
+            : infoEmbed(
+                  "Debug Disabled",
+                  "Manager debug output is now disabled.",
+              );
         await interaction.reply({
-            content: `Manager debug output is now ${enabled ? "enabled" : "disabled"}.`,
+            embeds: [debugEmbed],
             flags: ["Ephemeral"],
         });
     }

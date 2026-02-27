@@ -9,7 +9,7 @@ function createInteraction(overrides?: {
     installationGuildId?: string | null;
     memberFetchReject?: boolean;
 }) {
-    const replies: Array<{ content: string; ephemeral?: boolean }> = [];
+    const replies: Array<Record<string, unknown>> = [];
     const member = { id: "user-1" };
     const guild = {
         id: "guild-1",
@@ -28,7 +28,7 @@ function createInteraction(overrides?: {
         guildId: overrides?.guildId ?? "guild-1",
         guild: overrides?.inGuild === false ? null : guild,
         user: { id: "user-1" },
-        reply: async (payload: { content: string; ephemeral?: boolean }) => {
+        reply: async (payload: Record<string, unknown>) => {
             replies.push(payload);
         },
     } as unknown as ChatInputCommandInteraction;
@@ -72,12 +72,12 @@ test("resolveGuildCommandContext replies when not in guild", async () => {
     });
 
     assert.equal(result, null);
-    assert.deepEqual(replies, [
-        {
-            content: "This command can only be used in a guild.",
-            flags: ["Ephemeral"],
-        },
-    ]);
+    assert.equal(replies.length, 1);
+    const reply = replies[0];
+    assert.deepEqual(reply.flags, ["Ephemeral"]);
+    assert.ok(Array.isArray(reply.embeds), "reply should contain embeds");
+    const embed = (reply.embeds as Array<{ data: { title?: string; description?: string } }>)[0];
+    assert.ok(embed.data.description?.includes("guild"), "embed should mention guild");
 });
 
 test("resolveGuildCommandContext replies when guild is not initialized", async () => {
@@ -91,12 +91,12 @@ test("resolveGuildCommandContext replies when guild is not initialized", async (
     });
 
     assert.equal(result, null);
-    assert.deepEqual(replies, [
-        {
-            content: "Guild is not initialized. Run /init first.",
-            flags: ["Ephemeral"],
-        },
-    ]);
+    assert.equal(replies.length, 1);
+    const reply = replies[0];
+    assert.deepEqual(reply.flags, ["Ephemeral"]);
+    assert.ok(Array.isArray(reply.embeds), "reply should contain embeds");
+    const embed = (reply.embeds as Array<{ data: { title?: string; description?: string } }>)[0];
+    assert.ok(embed.data.description?.includes("/init"), "embed should mention /init");
 });
 
 test("resolveGuildCommandContext returns context when member fetch fails", async () => {

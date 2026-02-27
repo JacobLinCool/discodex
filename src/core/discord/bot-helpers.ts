@@ -10,6 +10,7 @@ import {
     type WebSearchMode,
 } from "@openai/codex-sdk";
 import {
+    EmbedBuilder,
     PermissionFlagsBits,
     type ChatInputCommandInteraction,
     type Message,
@@ -29,6 +30,14 @@ import type { AppConfig } from "../config.js";
 import { formatError } from "../errors.js";
 import type { Project, ThreadSettings } from "../storage/state.js";
 import type { ManagedWorkspaceRuntime } from "../workspace/managed-workspace.js";
+import {
+    EmbedColors,
+    errorEmbed,
+    infoEmbed,
+    progressEmbed,
+    successEmbed,
+    warningEmbed,
+} from "./embeds.js";
 import type { ManagerAction } from "./manager-schema.js";
 
 const managerActionIdSchema = z.object({
@@ -198,30 +207,38 @@ export function waitMs(ms: number) {
     });
 }
 
+export type ProgressMessagePayload = {
+    content: string;
+    embeds: EmbedBuilder[];
+};
+
 export function createThrottledStatusUpdater(args: {
     statusMessage: Message;
     minIntervalMs: number;
     runJobMessageId: string;
     logger: Logger;
 }) {
-    let queuedContent: string | null = null;
+    let queuedPayload: ProgressMessagePayload | null = null;
     let timer: NodeJS.Timeout | null = null;
     let inFlight: Promise<void> | null = null;
     let lastContent = args.statusMessage.content;
     let lastEditAt = Date.now();
 
     async function flush() {
-        while (queuedContent !== null) {
-            const nextContent = queuedContent;
-            queuedContent = null;
+        while (queuedPayload !== null) {
+            const next = queuedPayload;
+            queuedPayload = null;
 
-            if (!nextContent || nextContent === lastContent) {
+            if (!next || next.content === lastContent) {
                 continue;
             }
 
             try {
-                await args.statusMessage.edit(nextContent);
-                lastContent = nextContent;
+                await args.statusMessage.edit({
+                    content: "",
+                    embeds: next.embeds,
+                });
+                lastContent = next.content;
                 lastEditAt = Date.now();
             } catch (error) {
                 args.logger.warn("Failed to edit progress status message", {
@@ -244,7 +261,7 @@ export function createThrottledStatusUpdater(args: {
             timer = null;
             inFlight = flush().finally(() => {
                 inFlight = null;
-                if (queuedContent !== null) {
+                if (queuedPayload !== null) {
                     schedule();
                 }
             });
@@ -253,13 +270,13 @@ export function createThrottledStatusUpdater(args: {
 
     return {
         statusMessage: args.statusMessage,
-        update(content: string) {
-            queuedContent = content;
+        update(payload: ProgressMessagePayload) {
+            queuedPayload = payload;
             schedule();
         },
-        async flushNow(content?: string) {
-            if (content) {
-                queuedContent = content;
+        async flushNow(payload?: ProgressMessagePayload) {
+            if (payload) {
+                queuedPayload = payload;
             }
 
             if (timer) {
@@ -561,94 +578,159 @@ export function renderRunProgressMessage(args: {
     status: "running" | "completed" | "failed";
     updateIntervalMs: number;
     verbose?: boolean;
-}) {
+}): ProgressMessagePayload {
     const { state } = args;
     const elapsed = formatElapsed(Date.now() - state.startedAtMs);
-    if (args.verbose === true) {
-        const header =
-            args.status === "running"
-                ? "Discodex is running..."
-                : args.status === "completed"
-                  ? "Discodex run completed."
-                  : "Discodex run failed.";
 
-        const lines: string[] = [
-            header,
-            `elapsed: ${elapsed}`,
-            `events: ${state.eventCount} | items started: ${state.itemsStarted} | completed: ${state.itemsCompleted} | failed: ${state.itemsFailed}`,
-            `in progress: ${summarizeInProgressItems(state)}`,
-        ];
+    if (args.verbose === true) {
+        const title =
+            args.status === "running"
+                ? "Discodex Running..."
+                : args.status === "completed"
+                  ? "Discodex Completed"
+                  : "Discodex Failed";
+        const color =
+            args.status === "running"
+                ? EmbedColors.Progress
+                : args.status === "completed"
+                  ? EmbedColors.Success
+                  : EmbedColors.Error;
+
+        const embed = new EmbedBuilder().setColor(color).setTitle(title).setTimestamp();
+        embed.addFields(
+            { name: "Elapsed", value: elapsed, inline: true },
+            {
+                name: "Events",
+                value: `${state.eventCount}`,
+                inline: true,
+            },
+            {
+                name: "Items",
+                value: `started: ${state.itemsStarted} | completed: ${state.itemsCompleted} | failed: ${state.itemsFailed}`,
+                inline: false,
+            },
+            {
+                name: "In Progress",
+                value: summarizeInProgressItems(state),
+                inline: false,
+            },
+        );
 
         if (state.threadId) {
-            lines.push(`discodex thread: ${state.threadId}`);
+            embed.addFields({
+                name: "Discodex Thread",
+                value: compactLine(state.threadId, 36),
+                inline: false,
+            });
         }
 
         if (state.usage) {
-            lines.push(
-                `usage: in=${state.usage.input_tokens}, cached=${state.usage.cached_input_tokens}, out=${state.usage.output_tokens}`,
-            );
+            embed.addFields({
+                name: "Usage",
+                value: `in=${state.usage.input_tokens}, cached=${state.usage.cached_input_tokens}, out=${state.usage.output_tokens}`,
+                inline: false,
+            });
         }
 
         if (state.lastError && args.status === "failed") {
-            lines.push(`error: ${compactLine(state.lastError, 240)}`);
+            embed.addFields({
+                name: "Error",
+                value: compactLine(state.lastError, 240),
+                inline: false,
+            });
         }
 
         if (state.recent.length > 0) {
-            lines.push("", "recent events:");
-            for (const line of state.recent) {
-                lines.push(`- ${line}`);
-            }
+            const recentLines = state.recent.map((line) => `- ${line}`).join("\n");
+            embed.addFields({
+                name: "Recent Events",
+                value: truncateForDiscord(recentLines, 1024),
+                inline: false,
+            });
         }
 
         if (args.status === "running") {
-            lines.push(
-                "",
-                `_updates are throttled to one edit per ${Math.max(
-                    1,
-                    Math.round(args.updateIntervalMs / 1000),
-                )}s_`,
-            );
+            embed.setFooter({
+                text: `Discodex | Updates every ~${Math.max(1, Math.round(args.updateIntervalMs / 1000))}s`,
+            });
+        } else {
+            embed.setFooter({ text: "Discodex" });
         }
 
-        return truncateForDiscord(lines.join("\n"), 1800);
+        const content = `${title} (${elapsed})`;
+        return { content, embeds: [embed] };
     }
 
-    const lines: string[] = [];
     if (args.status === "running") {
+        const activity = summarizeFriendlyActivity(state);
         const rollingDetails = buildRollingDetailLines(state, 5);
-        lines.push(
-            "Discodex is working...",
-            `elapsed: ${elapsed}`,
-            `activity: ${summarizeFriendlyActivity(state)}`,
-            `progress: ${state.itemsCompleted} completed, ${state.itemsFailed} failed`,
+        const embed = progressEmbed("Discodex Running...");
+        embed.addFields(
+            { name: "Elapsed", value: elapsed, inline: true },
+            { name: "Activity", value: activity, inline: true },
+            {
+                name: "Progress",
+                value: `${state.itemsCompleted} completed, ${state.itemsFailed} failed`,
+                inline: true,
+            },
         );
         if (rollingDetails.length > 0) {
-            lines.push("", "recent activity (last 5):", ...rollingDetails);
+            embed.addFields({
+                name: "Recent Activity",
+                value: truncateForDiscord(rollingDetails.join("\n"), 1024),
+                inline: false,
+            });
         }
-        lines.push(
-            "",
-            `_updates every ~${Math.max(1, Math.round(args.updateIntervalMs / 1000))}s_`,
-        );
-    } else if (args.status === "completed") {
-        lines.push(
-            "Discodex completed.",
-            `elapsed: ${elapsed}`,
-            `steps: ${state.itemsCompleted} completed`,
-            "full activity log: attached file",
-        );
-        if (state.itemsFailed > 0) {
-            lines.push(`warnings: ${state.itemsFailed} step(s) failed`);
-        }
-    } else {
-        lines.push(
-            "Discodex failed.",
-            `elapsed: ${elapsed}`,
-            `error: ${compactLine(state.lastError ?? "unknown error", 240)}`,
-            "full activity log: attached file",
-        );
+        embed.setFooter({
+            text: `Discodex | Updates every ~${Math.max(1, Math.round(args.updateIntervalMs / 1000))}s`,
+        });
+        const content = `Discodex is working... (${elapsed})`;
+        return { content, embeds: [embed] };
     }
 
-    return truncateForDiscord(lines.join("\n"), 1800);
+    if (args.status === "completed") {
+        const embed = successEmbed("Discodex Completed");
+        embed.addFields(
+            { name: "Elapsed", value: elapsed, inline: true },
+            {
+                name: "Steps Completed",
+                value: `${state.itemsCompleted}`,
+                inline: true,
+            },
+        );
+        if (state.itemsFailed > 0) {
+            embed.addFields({
+                name: "Warnings",
+                value: `${state.itemsFailed} step(s) failed`,
+                inline: true,
+            });
+        }
+        embed.addFields({
+            name: "Activity Log",
+            value: "See attached file",
+            inline: false,
+        });
+        const content = `Discodex completed. (${elapsed})`;
+        return { content, embeds: [embed] };
+    }
+
+    // failed
+    const embed = errorEmbed("Discodex Failed");
+    embed.addFields(
+        { name: "Elapsed", value: elapsed, inline: true },
+        {
+            name: "Error",
+            value: compactLine(state.lastError ?? "unknown error", 240),
+            inline: false,
+        },
+        {
+            name: "Activity Log",
+            value: "See attached file",
+            inline: false,
+        },
+    );
+    const content = `Discodex failed. (${elapsed})`;
+    return { content, embeds: [embed] };
 }
 
 export function renderRunProgressLogFile(args: {
@@ -734,41 +816,73 @@ export function buildManagerPrompt(args: {
     ].join("\n");
 }
 
-export function renderMissingCodexAuthReply(
+export function renderMissingCodexAuthEmbed(
     error: MissingCodexAuthError,
     context: "manager" | "thread",
 ) {
-    const heading =
+    const title =
+        context === "manager"
+            ? "Manager Authentication Required"
+            : "Authentication Required";
+    const description =
         context === "manager"
             ? "Manager planning cannot run because Codex is not logged in."
             : "Discodex cannot process this thread message because Codex is not logged in.";
-    const lines = [
-        heading,
-        "Run `/auth login` and retry.",
-        "",
-        "Details:",
-        "```",
-        error.message,
-        "```",
-    ];
-    return truncateForDiscord(lines.join("\n"), 1800);
+    const embed = errorEmbed(title, description);
+    embed.addFields(
+        {
+            name: "What to Try",
+            value: "Run `/auth login` and retry.",
+            inline: false,
+        },
+        {
+            name: "Details",
+            value: truncateForDiscord(error.message, 1024),
+            inline: false,
+        },
+    );
+    return embed;
 }
 
-export function getManagerPlanningFailureReply(error: unknown) {
+export function getManagerPlanningFailureEmbed(error: unknown) {
     if (error instanceof MissingCodexAuthError) {
-        return renderMissingCodexAuthReply(error, "manager");
+        return renderMissingCodexAuthEmbed(error, "manager");
     }
 
     const reason = formatError(error);
-    return `Manager planning failed:\n\`\`\`\n${truncateForDiscord(reason, 1200)}\n\`\`\``;
+    const embed = errorEmbed(
+        "Manager Planning Failed",
+        truncateForDiscord(reason, 1024),
+    );
+    embed.addFields({
+        name: "What to Try",
+        value: "Check the activity log for details. If this persists, try again later.",
+        inline: false,
+    });
+    return embed;
 }
 
-export function getFailureReply(error: string, cause?: unknown) {
+export function getFailureEmbed(error: string, cause?: unknown) {
     if (cause instanceof MissingCodexAuthError) {
-        return renderMissingCodexAuthReply(cause, "thread");
+        return renderMissingCodexAuthEmbed(cause, "thread");
     }
 
-    return `Discodex failed to process this thread message:\n\`\`\`\n${error}\n\`\`\``;
+    const embed = errorEmbed(
+        "Thread Processing Failed",
+        truncateForDiscord(error, 1024),
+    );
+    let suggestion = "Check the activity log for details.";
+    if (error.includes("paused")) {
+        suggestion = "Run `/thread resume` to continue.";
+    } else if (error.includes("archived")) {
+        suggestion = "This thread is archived and cannot be processed.";
+    }
+    embed.addFields({
+        name: "What to Try",
+        value: suggestion,
+        inline: false,
+    });
+    return embed;
 }
 
 export function formatRoleMention(roleId: string) {
@@ -791,7 +905,15 @@ export function createRunProgressState(): RunProgressState {
     };
 }
 
-export function renderThreadSettings(
+function formatSettingValue(
+    override: string | null | undefined,
+    effective: string,
+) {
+    if (override != null) return override;
+    return `_(inherit: ${effective})_`;
+}
+
+export function renderThreadSettingsEmbed(
     settings: ThreadSettings,
     project: Project,
     config: AppConfig,
@@ -833,33 +955,51 @@ export function renderThreadSettings(
         settings.worktreeName,
     );
 
-    return [
-        "Thread settings:",
-        `- model: ${settings.model ?? "(inherit)"}`,
-        `- reasoning_effort: ${settings.reasoningEffort ?? "(inherit)"}`,
-        `- approval_policy: ${settings.approvalPolicy ?? "(inherit)"}`,
-        `- sandbox_mode: ${settings.sandboxMode ?? "(inherit)"}`,
-        `- web_search_mode: ${settings.webSearchMode ?? "(inherit)"}`,
-        `- network_access_enabled: ${
-            settings.networkAccessEnabled === null
-                ? "(inherit)"
-                : settings.networkAccessEnabled
-                  ? "true"
-                  : "false"
-        }`,
-        `- worktree_name: ${settings.worktreeName ?? "(repository)"}`,
-        "",
-        "Effective runtime:",
-        `- model: ${effectiveModel}`,
-        `- reasoning_effort: ${effectiveReasoning}`,
-        `- approval_policy: ${effectiveApproval}`,
-        `- sandbox_mode: ${effectiveSandbox}`,
-        `- web_search_mode: ${effectiveWebSearch}`,
-        `- network_access_enabled: ${effectiveNetworkAccess ? "true" : "false"}`,
-        `- workspace_id: ${project.workspaceId}`,
-        `- working_directory: ${effectiveWorkingDirectory}`,
-    ].join("\n");
+    const networkOverride =
+        settings.networkAccessEnabled === null
+            ? null
+            : settings.networkAccessEnabled
+              ? "true"
+              : "false";
+
+    const overridesLines = [
+        `**model:** ${formatSettingValue(settings.model, effectiveModel)}`,
+        `**reasoning_effort:** ${formatSettingValue(settings.reasoningEffort, effectiveReasoning)}`,
+        `**approval_policy:** ${formatSettingValue(settings.approvalPolicy, effectiveApproval)}`,
+        `**sandbox_mode:** ${formatSettingValue(settings.sandboxMode, effectiveSandbox)}`,
+        `**web_search_mode:** ${formatSettingValue(settings.webSearchMode, effectiveWebSearch)}`,
+        `**network_access:** ${formatSettingValue(networkOverride, effectiveNetworkAccess ? "true" : "false")}`,
+        `**worktree:** ${settings.worktreeName ?? "_(repository)_"}`,
+    ];
+
+    const embed = infoEmbed("Thread Settings");
+    embed.addFields(
+        {
+            name: "Thread Overrides",
+            value: overridesLines.join("\n"),
+            inline: false,
+        },
+        { name: "Model", value: effectiveModel, inline: true },
+        { name: "Reasoning", value: effectiveReasoning, inline: true },
+        { name: "Approval", value: effectiveApproval, inline: true },
+        { name: "Sandbox", value: effectiveSandbox, inline: true },
+        { name: "Web Search", value: effectiveWebSearch, inline: true },
+        {
+            name: "Network",
+            value: effectiveNetworkAccess ? "true" : "false",
+            inline: true,
+        },
+        { name: "Workspace", value: project.workspaceId, inline: true },
+        {
+            name: "Working Dir",
+            value: effectiveWorkingDirectory,
+            inline: true,
+        },
+    );
+
+    return embed;
 }
+
 
 export async function resolveThreadOptions(args: {
     config: AppConfig;

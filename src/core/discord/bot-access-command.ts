@@ -6,6 +6,7 @@ import {
     isBotAdminPrincipal,
 } from "./access-control.js";
 import { formatRoleMention, truncateForDiscord } from "./bot-helpers.js";
+import { errorEmbed, infoEmbed, successEmbed, warningEmbed } from "./embeds.js";
 import { resolveGuildCommandContext } from "./interaction-context.js";
 
 // /access command handlers for role mapping and guild-level policy toggles.
@@ -31,8 +32,12 @@ export function createAccessCommandHandler(deps: {
             installation.adminRoleId,
         );
         if (!isAdmin) {
+            const denyEmbed = warningEmbed(
+                "Permission Denied",
+                "Only Discodex admins can manage access policy.",
+            );
             await interaction.reply({
-                content: "Only discodex admins can manage access policy.",
+                embeds: [denyEmbed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -43,17 +48,26 @@ export function createAccessCommandHandler(deps: {
         const group = interaction.options.getSubcommandGroup(false);
 
         if (subcommand === "status") {
+            const embed = infoEmbed("Access Control Status");
+            embed.addFields(
+                {
+                    name: "Admin Role",
+                    value: formatRoleMention(installation.adminRoleId),
+                    inline: true,
+                },
+                {
+                    name: "User Role",
+                    value: formatRoleMention(installation.userRoleId),
+                    inline: true,
+                },
+                {
+                    name: "User Policy",
+                    value: formatUserPolicyForDisplay(policy),
+                    inline: false,
+                },
+            );
             await interaction.reply({
-                content: truncateForDiscord(
-                    [
-                        "Access status:",
-                        `- admin_role: ${formatRoleMention(installation.adminRoleId)}`,
-                        `- user_role: ${formatRoleMention(installation.userRoleId)}`,
-                        "",
-                        "User policy:",
-                        formatUserPolicyForDisplay(policy),
-                    ].join("\n"),
-                ),
+                embeds: [embed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -83,24 +97,28 @@ export function createAccessCommandHandler(deps: {
                 context: `access_role_set:${groupName}:${role.id}`,
             });
 
+            const roleEmbed = successEmbed(
+                "Role Updated",
+                groupName === "admin"
+                    ? `Admin role mapped to ${formatRoleMention(updated.adminRoleId)}.`
+                    : `User role mapped to ${formatRoleMention(updated.userRoleId)}.`,
+            );
             await interaction.reply({
-                content:
-                    groupName === "admin"
-                        ? `Admin role mapped to ${formatRoleMention(updated.adminRoleId)}.`
-                        : `User role mapped to ${formatRoleMention(updated.userRoleId)}.`,
+                embeds: [roleEmbed],
                 flags: ["Ephemeral"],
             });
             return;
         }
 
         if (group === "policy" && subcommand === "view") {
+            const policyEmbed = infoEmbed("User Policy");
+            policyEmbed.addFields({
+                name: "Capabilities",
+                value: formatUserPolicyForDisplay(policy),
+                inline: false,
+            });
             await interaction.reply({
-                content: truncateForDiscord(
-                    [
-                        "Guild user policy:",
-                        formatUserPolicyForDisplay(policy),
-                    ].join("\n"),
-                ),
+                embeds: [policyEmbed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -115,7 +133,7 @@ export function createAccessCommandHandler(deps: {
 
             if (!isCapabilityKey(capabilityRaw)) {
                 await interaction.reply({
-                    content: `Unsupported capability: ${capabilityRaw}`,
+                    embeds: [errorEmbed("Invalid Capability", `\`${capabilityRaw}\` is not a recognized capability.`)],
                     flags: ["Ephemeral"],
                 });
                 return;
@@ -139,15 +157,17 @@ export function createAccessCommandHandler(deps: {
             });
 
             const updated = await deps.getGuildPolicy(guildId);
+            const setEmbed = successEmbed(
+                "Policy Updated",
+                `Capability \`${capabilityRaw}\` set to **${enabled ? "on" : "off"}**.`,
+            );
+            setEmbed.addFields({
+                name: "User Policy",
+                value: formatUserPolicyForDisplay(updated),
+                inline: false,
+            });
             await interaction.reply({
-                content: truncateForDiscord(
-                    [
-                        `Capability \`${capabilityRaw}\` set to ${enabled ? "on" : "off"}.`,
-                        "",
-                        "User policy:",
-                        formatUserPolicyForDisplay(updated),
-                    ].join("\n"),
-                ),
+                embeds: [setEmbed],
                 flags: ["Ephemeral"],
             });
             return;
@@ -168,22 +188,24 @@ export function createAccessCommandHandler(deps: {
                 context: "access_policy_reset",
             });
 
+            const resetEmbed = successEmbed(
+                "Policy Reset",
+                "Guild user policy has been reset to defaults.",
+            );
+            resetEmbed.addFields({
+                name: "User Policy",
+                value: formatUserPolicyForDisplay(updated),
+                inline: false,
+            });
             await interaction.reply({
-                content: truncateForDiscord(
-                    [
-                        "Guild user policy reset to defaults.",
-                        "",
-                        "User policy:",
-                        formatUserPolicyForDisplay(updated),
-                    ].join("\n"),
-                ),
+                embeds: [resetEmbed],
                 flags: ["Ephemeral"],
             });
             return;
         }
 
         await interaction.reply({
-            content: `Unsupported /access target: ${group ?? "root"} ${subcommand}`,
+            embeds: [warningEmbed("Unknown Subcommand", `Unsupported \`/access\` target: \`${group ?? "root"} ${subcommand}\``)],
             flags: ["Ephemeral"],
         });
     };

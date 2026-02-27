@@ -4,6 +4,7 @@ import type {
     GuildMember,
 } from "discord.js";
 import type { BotStateStore, GuildInstallation } from "../storage/state.js";
+import { warningEmbed } from "./embeds.js";
 
 export type GuildCommandContext = {
     guild: Guild;
@@ -23,15 +24,16 @@ export async function resolveGuildCommandContext(args: {
         args.notInGuildMessage ?? "This command can only be used in a guild.";
     const notInitializedMessage =
         args.notInitializedMessage ??
-        "Guild is not initialized. Run /init first.";
+        "Guild is not initialized. Run `/init` first.";
 
     if (
         !args.interaction.inGuild() ||
         !args.interaction.guildId ||
         !args.interaction.guild
     ) {
+        const embed = warningEmbed("Guild Required", notInGuildMessage);
         await args.interaction.reply({
-            content: notInGuildMessage,
+            embeds: [embed],
             flags: ["Ephemeral"],
         });
         return null;
@@ -41,8 +43,9 @@ export async function resolveGuildCommandContext(args: {
         args.interaction.guildId,
     );
     if (!installation) {
+        const embed = warningEmbed("Not Initialized", notInitializedMessage);
         await args.interaction.reply({
-            content: notInitializedMessage,
+            embeds: [embed],
             flags: ["Ephemeral"],
         });
         return null;
