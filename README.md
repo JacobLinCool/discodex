@@ -5,8 +5,8 @@ Discodex Discord bot for guild servers with project channels and stateful thread
 ## Core model
 
 - One guild installation (`/init`) creates:
-    - a category (default: `discodex-projects`)
-    - a manager text channel (default: `discodex-manager`)
+  - a category (default: `discodex-projects`)
+  - a manager text channel (default: `discodex-manager`)
 - Each project is a forum channel under that category.
 - Each forum post/thread is a persistent Discodex conversation.
 - Thread runtime parameters are stored in SQLite per Discord thread.
@@ -35,15 +35,15 @@ Discodex Discord bot for guild servers with project channels and stateful thread
 - No per-user custom permission and no feature-set system.
 - Bot permission does not modify Discord channel/category permission overwrite.
 - Admin is determined by:
-    - guild owner
-    - Discord `Administrator` / `ManageGuild`
-    - mapped `discodex-admin` role
+  - guild owner
+  - Discord `Administrator` / `ManageGuild`
+  - mapped `discodex-admin` role
 - User capabilities are guild-wide policy toggles for the mapped `discodex-user` role.
 - Default user policy after `/init`:
-    - `thread_chat = on`
-    - `thread_settings_view = on`
-    - `auth_manage_self = on`
-    - all others `off`
+  - `thread_chat = on`
+  - `thread_settings_view = on`
+  - `auth_manage_self = on`
+  - all others `off`
 - If user lacks bot permission for `thread_chat`, bot does not enqueue Discodex run and sends a short warning message that auto-deletes.
 
 ## Manager channel behavior
@@ -106,15 +106,15 @@ Optional default Discodex runtime values:
 - Default mode (`DISCODEX_MULTI_USER_ENABLED=false`) always uses the `default` profile.
 - Multi-user mode (`DISCODEX_MULTI_USER_ENABLED=true`) maps profile id to Discord user id.
 - Profile homes:
-    - `default`: `<DISCODEX_CODEX_HOME_ROOT>/default`
-    - `user`: `<DISCODEX_CODEX_HOME_ROOT>/user/<discord-user-id>`
+  - `default`: `<DISCODEX_CODEX_HOME_ROOT>/default`
+  - `user`: `<DISCODEX_CODEX_HOME_ROOT>/user/<discord-user-id>`
 
 System mode matrix:
 
 - `DISCODEX_USE_SYSTEM_CODEX_HOME=true` and multi-user disabled:
-    - Discodex does not pass `CODEX_HOME` to SDK and uses system default Codex home.
+  - Discodex does not pass `CODEX_HOME` to SDK and uses system default Codex home.
 - `DISCODEX_USE_SYSTEM_CODEX_HOME=true` and multi-user enabled:
-    - Discodex still uses profile homes above, and shared entries symlink to system base (`$CODEX_HOME` or `~/.codex`).
+  - Discodex still uses profile homes above, and shared entries symlink to system base (`$CODEX_HOME` or `~/.codex`).
 
 Shared/auth rules:
 
@@ -142,6 +142,7 @@ pnpm start
 `pnpm start` does not run migrations. Run `pnpm run prisma:migrate:deploy` before starting the bot.
 
 If you are upgrading from an older build that used the internal migration runner, run one of:
+
 - reset the SQLite database file and then run `pnpm run prisma:migrate:deploy`
 - baseline manually with Prisma migrate resolve before deploy
 
