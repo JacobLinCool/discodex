@@ -27,10 +27,15 @@ export type CodexProfileRuntimeConfig = {
 
 export interface CodexProfileRuntime {
     resolveProfileId(discordUserId?: string): CodexProfileId;
+    getProfileHomePath(profileId: CodexProfileId): string;
     prepareProfileHome(
         profileId: CodexProfileId,
+        options?: { requireAuth?: boolean },
     ): Promise<{ codeHomeEnv?: string }>;
-    buildCodexEnv(profileId: CodexProfileId): Promise<Record<string, string>>;
+    buildCodexEnv(
+        profileId: CodexProfileId,
+        options?: { requireAuth?: boolean },
+    ): Promise<Record<string, string>>;
     getCodexClient(profileId: CodexProfileId): Promise<Codex>;
 }
 
@@ -50,9 +55,7 @@ function normalizeSharedEntry(entry: string) {
         throw new Error("DISCODEX_CODEX_HOME_SHARED contains empty entry");
     }
     if (trimmed.includes("\\")) {
-        throw new Error(
-            `shared entry must use forward slash only: ${trimmed}`,
-        );
+        throw new Error(`shared entry must use forward slash only: ${trimmed}`);
     }
     if (path.posix.isAbsolute(trimmed) || path.isAbsolute(trimmed)) {
         throw new Error(`shared entry cannot be absolute: ${trimmed}`);
@@ -105,7 +108,9 @@ export function createCodexProfileRuntime(
               ),
           )
         : path.resolve(codexHomeRoot, "base");
-    const sharedEntries = dedupeSharedEntries(config.DISCODEX_CODEX_HOME_SHARED);
+    const sharedEntries = dedupeSharedEntries(
+        config.DISCODEX_CODEX_HOME_SHARED,
+    );
     const codexClients = new Map<CodexProfileId, Codex>();
     let localBaseBootstrapPromise: Promise<void> | null = null;
 
@@ -259,7 +264,10 @@ export function createCodexProfileRuntime(
         await assertUserAuthFileReady(profileId, authPath);
     }
 
-    async function reconcileAuthFile(profileId: CodexProfileId, profilePath: string) {
+    async function reconcileAuthFile(
+        profileId: CodexProfileId,
+        profilePath: string,
+    ) {
         const authPath = path.join(profilePath, "auth.json");
 
         if (resolveProfileKind(profileId) === "default") {
@@ -287,7 +295,15 @@ export function createCodexProfileRuntime(
             return discordUserId;
         },
 
-        async prepareProfileHome(profileId: CodexProfileId) {
+        getProfileHomePath(profileId: CodexProfileId) {
+            return resolveProfilePath(profileId);
+        },
+
+        async prepareProfileHome(
+            profileId: CodexProfileId,
+            options?: { requireAuth?: boolean },
+        ) {
+            const requireAuth = options?.requireAuth ?? true;
             if (
                 config.DISCODEX_USE_SYSTEM_CODEX_HOME &&
                 !config.DISCODEX_MULTI_USER_ENABLED
@@ -300,17 +316,22 @@ export function createCodexProfileRuntime(
             await ensureLocalBaseSharedTargets();
             await reconcileSharedEntries(profilePath);
             await reconcileAuthFile(profileId, profilePath);
-            await validateAuthFile(profileId, profilePath);
+            if (requireAuth) {
+                await validateAuthFile(profileId, profilePath);
+            }
 
             return { codeHomeEnv: profilePath };
         },
 
-        async buildCodexEnv(profileId: CodexProfileId) {
+        async buildCodexEnv(
+            profileId: CodexProfileId,
+            options?: { requireAuth?: boolean },
+        ) {
             const env = {
                 ...config.CODEX_CLI_ENV_BASE,
             };
 
-            const prepared = await this.prepareProfileHome(profileId);
+            const prepared = await this.prepareProfileHome(profileId, options);
             if (prepared.codeHomeEnv) {
                 env.CODEX_HOME = prepared.codeHomeEnv;
             } else {

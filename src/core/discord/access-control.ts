@@ -97,5 +97,6 @@ export function formatUserPolicyForDisplay(policy: UserPolicy): string {
         `- manager_use: ${policy.allowManagerUse ? "on" : "off"}`,
         `- manager_mutate: ${policy.allowManagerMutate ? "on" : "off"}`,
         `- manager_debug_toggle: ${policy.allowManagerDebugToggle ? "on" : "off"}`,
+        `- auth_manage_self: ${policy.allowAuthManageSelf ? "on" : "off"}`,
     ].join("\n");
 }

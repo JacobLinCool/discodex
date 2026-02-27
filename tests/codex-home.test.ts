@@ -15,8 +15,8 @@ import {
     createCodexProfileRuntime,
     type CodexProfileRuntimeConfig,
 } from "../src/core/codex-home.js";
-import { resolveRunJobProfileId } from "../src/core/discord/bot.js";
 import { resolveManagerAuthorProfileId } from "../src/core/discord/bot-manager.js";
+import { resolveRunJobProfileId } from "../src/core/discord/bot.js";
 
 function withTempDir(fn: (root: string) => Promise<void>) {
     const root = mkdtempSync(path.join(tmpdir(), "discodex-codex-home-test-"));
@@ -52,7 +52,10 @@ test("default profile links shared entries and auth.json", async () => {
     await withTempDir(async (root) => {
         const baseHome = path.join(root, "codex-home", "base");
         await mkdir(baseHome, { recursive: true });
-        await writeFile(path.join(baseHome, "auth.json"), '{"token":"default"}');
+        await writeFile(
+            path.join(baseHome, "auth.json"),
+            '{"token":"default"}',
+        );
 
         const runtime = createCodexProfileRuntime(createRuntimeConfig(root));
         const prepared = await runtime.prepareProfileHome("default");
@@ -71,7 +74,10 @@ test("default profile links shared entries and auth.json", async () => {
         assert.ok((await lstat(sharedConfig)).isSymbolicLink());
         assert.ok((await lstat(authPath)).isSymbolicLink());
 
-        assert.equal(await resolveSymlinkTarget(sharedLog), path.join(baseHome, "log"));
+        assert.equal(
+            await resolveSymlinkTarget(sharedLog),
+            path.join(baseHome, "log"),
+        );
         assert.equal(
             await resolveSymlinkTarget(sharedConfig),
             path.join(baseHome, "config.json"),
@@ -93,11 +99,18 @@ test("user profile auth symlink is migrated to local file", async () => {
 
         const baseHome = path.join(root, "codex-home", "base");
         await mkdir(baseHome, { recursive: true });
-        await writeFile(path.join(baseHome, "auth.json"), '{"token":"abc"}', "utf8");
+        await writeFile(
+            path.join(baseHome, "auth.json"),
+            '{"token":"abc"}',
+            "utf8",
+        );
 
         const userHome = path.join(root, "codex-home", "user", "123");
         await mkdir(userHome, { recursive: true });
-        await symlink(path.join(baseHome, "auth.json"), path.join(userHome, "auth.json"));
+        await symlink(
+            path.join(baseHome, "auth.json"),
+            path.join(userHome, "auth.json"),
+        );
 
         await runtime.prepareProfileHome("123");
 
@@ -156,7 +169,10 @@ test("system multi-user mode uses profile home and links shared entries to syste
 
         const sharedPath = path.join(expectedHome, "log");
         assert.ok((await lstat(sharedPath)).isSymbolicLink());
-        assert.equal(await resolveSymlinkTarget(sharedPath), path.join(systemHome, "log"));
+        assert.equal(
+            await resolveSymlinkTarget(sharedPath),
+            path.join(systemHome, "log"),
+        );
     });
 });
 
@@ -164,7 +180,10 @@ test("shared entry conflict is force replaced with symlink", async () => {
     await withTempDir(async (root) => {
         const baseHome = path.join(root, "codex-home", "base");
         await mkdir(baseHome, { recursive: true });
-        await writeFile(path.join(baseHome, "auth.json"), '{"token":"default"}');
+        await writeFile(
+            path.join(baseHome, "auth.json"),
+            '{"token":"default"}',
+        );
 
         const runtime = createCodexProfileRuntime(
             createRuntimeConfig(root, {
@@ -177,7 +196,9 @@ test("shared entry conflict is force replaced with symlink", async () => {
         writeFileSync(path.join(defaultHome, "log"), "legacy");
 
         await runtime.prepareProfileHome("default");
-        assert.ok((await lstat(path.join(defaultHome, "log"))).isSymbolicLink());
+        assert.ok(
+            (await lstat(path.join(defaultHome, "log"))).isSymbolicLink(),
+        );
     });
 });
 
@@ -220,7 +241,10 @@ test("codex client is cached per profile", async () => {
     await withTempDir(async (root) => {
         const baseHome = path.join(root, "codex-home", "base");
         await mkdir(baseHome, { recursive: true });
-        await writeFile(path.join(baseHome, "auth.json"), '{"token":"default"}');
+        await writeFile(
+            path.join(baseHome, "auth.json"),
+            '{"token":"default"}',
+        );
 
         const runtime = createCodexProfileRuntime(createRuntimeConfig(root));
         const first = await runtime.getCodexClient("default");
@@ -234,7 +258,10 @@ test("local base mode bootstraps missing shared targets", async () => {
         const runtime = createCodexProfileRuntime(createRuntimeConfig(root));
         const baseHome = path.join(root, "codex-home", "base");
         await mkdir(baseHome, { recursive: true });
-        await writeFile(path.join(baseHome, "auth.json"), '{"token":"default"}');
+        await writeFile(
+            path.join(baseHome, "auth.json"),
+            '{"token":"default"}',
+        );
 
         await runtime.prepareProfileHome("default");
 
@@ -259,6 +286,33 @@ test("missing user auth file returns actionable error", async () => {
         await assert.rejects(
             runtime.prepareProfileHome("123"),
             /Missing Codex auth file for user profile 123/,
+        );
+
+        const env = await runtime.buildCodexEnv("123", {
+            requireAuth: false,
+        });
+        assert.equal(
+            env.CODEX_HOME,
+            path.join(root, "codex-home", "user", "123"),
+        );
+    });
+});
+
+test("getProfileHomePath returns deterministic profile directories", async () => {
+    await withTempDir(async (root) => {
+        const runtime = createCodexProfileRuntime(
+            createRuntimeConfig(root, {
+                DISCODEX_MULTI_USER_ENABLED: true,
+            }),
+        );
+
+        assert.equal(
+            runtime.getProfileHomePath("default"),
+            path.join(root, "codex-home", "default"),
+        );
+        assert.equal(
+            runtime.getProfileHomePath("123"),
+            path.join(root, "codex-home", "user", "123"),
         );
     });
 });

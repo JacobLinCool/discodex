@@ -29,7 +29,7 @@ model GuildInstallation {
 }
 
 model UserGroupPolicy {
-  guildId                 String @id @map("guild_id")
+  guildId                 String  @id @map("guild_id")
   allowThreadChat         Boolean @map("allow_thread_chat")
   allowThreadSettingsView Boolean @map("allow_thread_settings_view")
   allowThreadSettingsSet  Boolean @map("allow_thread_settings_set")
@@ -38,21 +38,22 @@ model UserGroupPolicy {
   allowManagerUse         Boolean @map("allow_manager_use")
   allowManagerMutate      Boolean @map("allow_manager_mutate")
   allowManagerDebugToggle Boolean @map("allow_manager_debug_toggle")
-  updatedBy               String @map("updated_by")
-  updatedAt               Int    @map("updated_at")
+  allowAuthManageSelf     Boolean @default(true) @map("allow_auth_manage_self")
+  updatedBy               String  @map("updated_by")
+  updatedAt               Int     @map("updated_at")
 
   @@map("user_group_policies")
 }
 
 model AccessAuditLog {
-  id         Int    @id @default(autoincrement())
-  guildId    String @map("guild_id")
-  actorId    String @map("actor_id")
+  id         Int     @id @default(autoincrement())
+  guildId    String  @map("guild_id")
+  actorId    String  @map("actor_id")
   capability String
   allowed    Boolean
   source     String
   context    String
-  createdAt  Int    @map("created_at")
+  createdAt  Int     @map("created_at")
 
   @@index([guildId, createdAt], map: "idx_access_audit_logs_guild_created")
   @@map("access_audit_logs")

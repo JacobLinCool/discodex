@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { execaSync } from "execa";
 import { BotStateStore } from "../src/core/storage/state.js";
 
 function toSqliteDatasourceUrl(dbPath: string) {
@@ -15,13 +15,12 @@ function toSqliteDatasourceUrl(dbPath: string) {
 }
 
 function applyMigrations(dbPath: string) {
-    execFileSync("pnpm", ["run", "prisma:migrate:deploy"], {
+    execaSync("pnpm", ["run", "prisma:migrate:deploy"], {
         cwd: process.cwd(),
         env: {
             ...process.env,
             DATABASE_URL: toSqliteDatasourceUrl(dbPath),
         },
-        stdio: "pipe",
     });
 }
 
@@ -294,6 +293,7 @@ test("user group policy supports defaults, set capability, and reset", async () 
         assert.equal(created.allowThreadChat, true);
         assert.equal(created.allowThreadSettingsView, true);
         assert.equal(created.allowThreadSettingsSet, false);
+        assert.equal(created.allowAuthManageSelf, true);
 
         await store.setUserPolicyCapability(
             "guild-1",
@@ -307,6 +307,22 @@ test("user group policy supports defaults, set capability, and reset", async () 
         assert.equal(updated.allowThreadSettingsSet, true);
         assert.equal(updated.allowThreadChat, true);
 
+        await store.setUserPolicyCapability(
+            "guild-1",
+            "auth_manage_self",
+            false,
+            "user-2",
+        );
+        const authUpdated = await store.getUserGroupPolicy("guild-1");
+        assert.ok(authUpdated);
+        assert.equal(authUpdated.allowAuthManageSelf, false);
+
+        const authCap = await store.getUserPolicyCapability(
+            "guild-1",
+            "auth_manage_self",
+        );
+        assert.equal(authCap, false);
+
         const cap = await store.getUserPolicyCapability(
             "guild-1",
             "thread_settings_set",
@@ -316,5 +332,6 @@ test("user group policy supports defaults, set capability, and reset", async () 
         const reset = await store.resetUserGroupPolicy("guild-1", "user-3");
         assert.equal(reset.allowThreadSettingsSet, false);
         assert.equal(reset.allowThreadChat, true);
+        assert.equal(reset.allowAuthManageSelf, true);
     });
 });

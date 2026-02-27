@@ -15,6 +15,7 @@ import {
     type AccessDecision,
     type CapabilityKey,
 } from "../access-policy.js";
+import type { CodexProfileId } from "../codex-home.js";
 import {
     isApprovalMode,
     isModelReasoningEffort,
@@ -22,7 +23,6 @@ import {
     isWebSearchMode,
 } from "../codex-options.js";
 import type { AppConfig } from "../config.js";
-import type { CodexProfileId } from "../codex-home.js";
 import {
     BotStateStore,
     type GuildInstallation,
@@ -69,17 +69,10 @@ export type CapabilityCheckArgs = {
 
 export type ManagerControllerDeps = {
     getCodexForProfile: (profileId: CodexProfileId) => Promise<{
-        startThread: (
-            options?: ThreadOptions,
-        ) => Thread;
-        resumeThread: (
-            id: string,
-            options?: ThreadOptions,
-        ) => Thread;
+        startThread: (options?: ThreadOptions) => Thread;
+        resumeThread: (id: string, options?: ThreadOptions) => Thread;
     }>;
-    getProfileIdForDiscordUser: (
-        discordUserId?: string,
-    ) => CodexProfileId;
+    getProfileIdForDiscordUser: (discordUserId?: string) => CodexProfileId;
     config: AppConfig;
     logger: Logger;
     stateStore: BotStateStore;
@@ -207,6 +200,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
                 "Default user policy:",
                 "- thread_chat: on",
                 "- thread_settings_view: on",
+                "- auth_manage_self: on",
                 "- all other capabilities: off",
                 "",
                 "You can ask things like:",

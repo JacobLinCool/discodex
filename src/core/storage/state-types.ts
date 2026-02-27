@@ -206,6 +206,7 @@ export interface UpsertUserGroupPolicyInput {
     allowManagerUse?: boolean;
     allowManagerMutate?: boolean;
     allowManagerDebugToggle?: boolean;
+    allowAuthManageSelf?: boolean;
 }
 
 export interface SetGuildRoleMappingInput {

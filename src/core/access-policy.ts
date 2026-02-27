@@ -9,6 +9,7 @@ export const CAPABILITY_VALUES = [
     "manager_use",
     "manager_mutate",
     "manager_debug_toggle",
+    "auth_manage_self",
 ] as const;
 
 export type CapabilityKey = (typeof CAPABILITY_VALUES)[number];
@@ -22,6 +23,7 @@ export interface UserPolicy {
     allowManagerUse: boolean;
     allowManagerMutate: boolean;
     allowManagerDebugToggle: boolean;
+    allowAuthManageSelf: boolean;
 }
 
 export interface AccessDecision {
@@ -45,6 +47,7 @@ export const DEFAULT_USER_POLICY: UserPolicy = {
     allowManagerUse: false,
     allowManagerMutate: false,
     allowManagerDebugToggle: false,
+    allowAuthManageSelf: true,
 };
 
 const capabilitySet = new Set<string>(CAPABILITY_VALUES);
@@ -74,6 +77,8 @@ export function getPolicyValue(
             return policy.allowManagerMutate;
         case "manager_debug_toggle":
             return policy.allowManagerDebugToggle;
+        case "auth_manage_self":
+            return policy.allowAuthManageSelf;
         default:
             return false;
     }

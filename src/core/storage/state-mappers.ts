@@ -150,6 +150,7 @@ export function toUserGroupPolicy(row: DbUserGroupPolicy): UserGroupPolicy {
         allowManagerUse: row.allowManagerUse,
         allowManagerMutate: row.allowManagerMutate,
         allowManagerDebugToggle: row.allowManagerDebugToggle,
+        allowAuthManageSelf: row.allowAuthManageSelf,
         updatedBy: row.updatedBy,
         updatedAt: fromDbTimestampRequired(row.updatedAt),
     };

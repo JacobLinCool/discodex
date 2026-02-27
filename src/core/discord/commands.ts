@@ -123,7 +123,9 @@ export function buildApplicationCommands() {
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("reset_context")
-                .setDescription("Reset stored Discodex context for this thread"),
+                .setDescription(
+                    "Reset stored Discodex context for this thread",
+                ),
         );
 
     const managerCommand = new SlashCommandBuilder()
@@ -145,6 +147,31 @@ export function buildApplicationCommands() {
                             { name: "off", value: "off" },
                         ),
                 ),
+        );
+
+    const authCommand = new SlashCommandBuilder()
+        .setName("auth")
+        .setDescription("Manage your per-user Codex login")
+        .addSubcommand((subcommand) =>
+            subcommand
+                .setName("login")
+                .setDescription("Start Codex device authorization login")
+                .addBooleanOption((option) =>
+                    option
+                        .setName("force")
+                        .setDescription("Force login even if already logged in")
+                        .setRequired(false),
+                ),
+        )
+        .addSubcommand((subcommand) =>
+            subcommand
+                .setName("logout")
+                .setDescription("Logout from your per-user Codex profile"),
+        )
+        .addSubcommand((subcommand) =>
+            subcommand
+                .setName("status")
+                .setDescription("Show your per-user Codex login status"),
         );
 
     const accessCommand = new SlashCommandBuilder()
@@ -230,6 +257,7 @@ export function buildApplicationCommands() {
         initCommand.toJSON(),
         threadCommand.toJSON(),
         managerCommand.toJSON(),
+        authCommand.toJSON(),
         accessCommand.toJSON(),
     ];
 }
