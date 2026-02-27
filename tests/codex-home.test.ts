@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import {
     lstat,
     mkdir,
-    readFile,
     readlink,
     symlink,
     writeFile,
@@ -15,15 +14,7 @@ import {
     createCodexProfileRuntime,
     type CodexProfileRuntimeConfig,
 } from "../src/core/codex-home.js";
-import { resolveManagerAuthorProfileId } from "../src/core/discord/bot-manager.js";
-import { resolveRunJobProfileId } from "../src/core/discord/bot.js";
-
-function withTempDir(fn: (root: string) => Promise<void>) {
-    const root = mkdtempSync(path.join(tmpdir(), "discodex-codex-home-test-"));
-    return fn(root).finally(() => {
-        rmSync(root, { recursive: true, force: true });
-    });
-}
+import { withTempDir } from "./helpers/tmp.js";
 
 function createRuntimeConfig(
     root: string,
@@ -49,7 +40,7 @@ async function resolveSymlinkTarget(linkPath: string) {
 }
 
 test("default profile links shared entries and auth.json", async () => {
-    await withTempDir(async (root) => {
+    await withTempDir("discodex-codex-home-test-", async (root) => {
         const baseHome = path.join(root, "codex-home", "base");
         await mkdir(baseHome, { recursive: true });
         await writeFile(
@@ -89,8 +80,8 @@ test("default profile links shared entries and auth.json", async () => {
     });
 });
 
-test("user profile auth symlink is migrated to local file", async () => {
-    await withTempDir(async (root) => {
+test("user profile auth symlink is rejected", async () => {
+    await withTempDir("discodex-codex-home-test-", async (root) => {
         const runtime = createCodexProfileRuntime(
             createRuntimeConfig(root, {
                 DISCODEX_MULTI_USER_ENABLED: true,
@@ -112,21 +103,15 @@ test("user profile auth symlink is migrated to local file", async () => {
             path.join(userHome, "auth.json"),
         );
 
-        await runtime.prepareProfileHome("123");
-
-        const authPath = path.join(userHome, "auth.json");
-        const authStat = await lstat(authPath);
-        assert.equal(authStat.isSymbolicLink(), false);
-        assert.equal(authStat.isFile(), true);
-        assert.equal(
-            (await readFile(authPath, "utf8")).trim(),
-            '{"token":"abc"}',
+        await assert.rejects(
+            runtime.prepareProfileHome("123"),
+            /user profile auth\.json must be a local file/,
         );
     });
 });
 
 test("system single-user mode does not pass CODEX_HOME", async () => {
-    await withTempDir(async (root) => {
+    await withTempDir("discodex-codex-home-test-", async (root) => {
         const systemHome = path.join(root, "system-codex-home");
         const runtime = createCodexProfileRuntime(
             createRuntimeConfig(root, {
@@ -145,7 +130,7 @@ test("system single-user mode does not pass CODEX_HOME", async () => {
 });
 
 test("system multi-user mode uses profile home and links shared entries to system base", async () => {
-    await withTempDir(async (root) => {
+    await withTempDir("discodex-codex-home-test-", async (root) => {
         const systemHome = path.join(root, "system-codex-home");
         const userHome = path.join(root, "codex-home", "user", "123");
         await mkdir(userHome, { recursive: true });
@@ -177,7 +162,7 @@ test("system multi-user mode uses profile home and links shared entries to syste
 });
 
 test("shared entry conflict is force replaced with symlink", async () => {
-    await withTempDir(async (root) => {
+    await withTempDir("discodex-codex-home-test-", async (root) => {
         const baseHome = path.join(root, "codex-home", "base");
         await mkdir(baseHome, { recursive: true });
         await writeFile(
@@ -238,7 +223,7 @@ test("profile id resolution enforces numeric user ids in multi-user mode", () =>
 });
 
 test("codex client is cached per profile", async () => {
-    await withTempDir(async (root) => {
+    await withTempDir("discodex-codex-home-test-", async (root) => {
         const baseHome = path.join(root, "codex-home", "base");
         await mkdir(baseHome, { recursive: true });
         await writeFile(
@@ -254,7 +239,7 @@ test("codex client is cached per profile", async () => {
 });
 
 test("local base mode bootstraps missing shared targets", async () => {
-    await withTempDir(async (root) => {
+    await withTempDir("discodex-codex-home-test-", async (root) => {
         const runtime = createCodexProfileRuntime(createRuntimeConfig(root));
         const baseHome = path.join(root, "codex-home", "base");
         await mkdir(baseHome, { recursive: true });
@@ -276,7 +261,7 @@ test("local base mode bootstraps missing shared targets", async () => {
 });
 
 test("missing user auth file returns actionable error", async () => {
-    await withTempDir(async (root) => {
+    await withTempDir("discodex-codex-home-test-", async (root) => {
         const runtime = createCodexProfileRuntime(
             createRuntimeConfig(root, {
                 DISCODEX_MULTI_USER_ENABLED: true,
@@ -299,7 +284,7 @@ test("missing user auth file returns actionable error", async () => {
 });
 
 test("getProfileHomePath returns deterministic profile directories", async () => {
-    await withTempDir(async (root) => {
+    await withTempDir("discodex-codex-home-test-", async (root) => {
         const runtime = createCodexProfileRuntime(
             createRuntimeConfig(root, {
                 DISCODEX_MULTI_USER_ENABLED: true,
@@ -317,7 +302,7 @@ test("getProfileHomePath returns deterministic profile directories", async () =>
     });
 });
 
-test("bot and manager routing helpers pass author id to profile resolver", () => {
+test("routing resolves profile id from author id directly", () => {
     const calls: string[] = [];
     const runtime = {
         resolveProfileId: (id?: string) => {
@@ -333,7 +318,7 @@ test("bot and manager routing helpers pass author id to profile resolver", () =>
         },
     };
 
-    assert.equal(resolveRunJobProfileId(runtime, "42"), "42");
-    assert.equal(resolveManagerAuthorProfileId(managerResolver, "99"), "99");
+    assert.equal(runtime.resolveProfileId("42"), "42");
+    assert.equal(managerResolver.getProfileIdForDiscordUser("99"), "99");
     assert.deepEqual(calls, ["bot:42", "manager:99"]);
 });

@@ -206,6 +206,9 @@ const envSchema = z.object({
     LOG_LEVEL: z.enum(WINSTON_LEVELS).default("info"),
     LOG_DIR: z.string().default(path.join(process.cwd(), ".data", "logs")),
     DISCODEX_BOT_WORKSPACE: z.string().default(process.cwd()),
+    DISCODEX_WORKSPACE_ROOT: z
+        .string()
+        .default(path.join(process.cwd(), ".data", "workspaces")),
     DISCODEX_STATE_DB_PATH: z
         .string()
         .default(path.join(process.cwd(), ".data", "discodex-state.sqlite")),

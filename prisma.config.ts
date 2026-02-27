@@ -14,7 +14,7 @@ function toSqliteDatasourceUrl(dbPath: string) {
 const DEFAULT_DISCODEX_STATE_DB_PATH = path.join(
     process.cwd(),
     ".data",
-    "codex-state.sqlite",
+    "discodex-state.sqlite",
 );
 const stateDbPath = process.env["DISCODEX_STATE_DB_PATH"] || DEFAULT_DISCODEX_STATE_DB_PATH;
 const resolvedStateDbPath = path.resolve(stateDbPath);

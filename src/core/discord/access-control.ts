@@ -1,5 +1,6 @@
 import { PermissionFlagsBits, type GuildMember } from "discord.js";
 import {
+    CAPABILITY_DEFINITIONS,
     DEFAULT_USER_POLICY,
     getPolicyValue,
     type AccessDecision,
@@ -88,15 +89,7 @@ export function isBotAdminPrincipal(
 }
 
 export function formatUserPolicyForDisplay(policy: UserPolicy): string {
-    return [
-        `- thread_chat: ${policy.allowThreadChat ? "on" : "off"}`,
-        `- thread_settings_view: ${policy.allowThreadSettingsView ? "on" : "off"}`,
-        `- thread_settings_set: ${policy.allowThreadSettingsSet ? "on" : "off"}`,
-        `- thread_pause_resume: ${policy.allowThreadPauseResume ? "on" : "off"}`,
-        `- thread_reset_context: ${policy.allowThreadResetContext ? "on" : "off"}`,
-        `- manager_use: ${policy.allowManagerUse ? "on" : "off"}`,
-        `- manager_mutate: ${policy.allowManagerMutate ? "on" : "off"}`,
-        `- manager_debug_toggle: ${policy.allowManagerDebugToggle ? "on" : "off"}`,
-        `- auth_manage_self: ${policy.allowAuthManageSelf ? "on" : "off"}`,
-    ].join("\n");
+    return CAPABILITY_DEFINITIONS.map(
+        ({ key, policyField }) => `- ${key}: ${policy[policyField] ? "on" : "off"}`,
+    ).join("\n");
 }

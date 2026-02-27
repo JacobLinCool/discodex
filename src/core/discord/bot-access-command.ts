@@ -6,6 +6,7 @@ import {
     isBotAdminPrincipal,
 } from "./access-control.js";
 import { formatRoleMention, truncateForDiscord } from "./bot-helpers.js";
+import { resolveGuildCommandContext } from "./interaction-context.js";
 
 // /access command handlers for role mapping and guild-level policy toggles.
 export function createAccessCommandHandler(deps: {
@@ -15,35 +16,18 @@ export function createAccessCommandHandler(deps: {
     return async function handleAccessCommand(
         interaction: ChatInputCommandInteraction,
     ) {
-        if (
-            !interaction.inGuild() ||
-            !interaction.guildId ||
-            !interaction.guild
-        ) {
-            await interaction.reply({
-                content: "This command can only be used in a guild.",
-                ephemeral: true,
-            });
+        const context = await resolveGuildCommandContext({
+            interaction,
+            stateStore: deps.stateStore,
+        });
+        if (!context) {
             return;
         }
+        const { guild, guildId, installation, member } = context;
 
-        const installation = await deps.stateStore.getGuildInstallation(
-            interaction.guildId,
-        );
-        if (!installation) {
-            await interaction.reply({
-                content: "Guild is not initialized. Run /init first.",
-                ephemeral: true,
-            });
-            return;
-        }
-
-        const member = await interaction.guild.members
-            .fetch(interaction.user.id)
-            .catch(() => null);
         const isAdmin = isBotAdminPrincipal(
             member,
-            interaction.guild.ownerId,
+            guild.ownerId,
             installation.adminRoleId,
         );
         if (!isAdmin) {
@@ -54,7 +38,7 @@ export function createAccessCommandHandler(deps: {
             return;
         }
 
-        const policy = await deps.getGuildPolicy(interaction.guildId);
+        const policy = await deps.getGuildPolicy(guildId);
         const subcommand = interaction.options.getSubcommand();
         const group = interaction.options.getSubcommandGroup(false);
 
@@ -82,16 +66,16 @@ export function createAccessCommandHandler(deps: {
             const updated =
                 groupName === "admin"
                     ? await deps.stateStore.setGuildRoleMapping({
-                          guildId: interaction.guildId,
+                          guildId,
                           adminRoleId: role.id,
                       })
                     : await deps.stateStore.setGuildRoleMapping({
-                          guildId: interaction.guildId,
+                          guildId,
                           userRoleId: role.id,
                       });
 
             await deps.stateStore.appendAccessAuditLog({
-                guildId: interaction.guildId,
+                guildId,
                 actorId: interaction.user.id,
                 capability: "manager_mutate",
                 allowed: true,
@@ -139,14 +123,14 @@ export function createAccessCommandHandler(deps: {
 
             const enabled = mode === "on";
             await deps.stateStore.setUserPolicyCapability(
-                interaction.guildId,
+                guildId,
                 capabilityRaw,
                 enabled,
                 interaction.user.id,
             );
 
             await deps.stateStore.appendAccessAuditLog({
-                guildId: interaction.guildId,
+                guildId,
                 actorId: interaction.user.id,
                 capability: capabilityRaw,
                 allowed: enabled,
@@ -154,7 +138,7 @@ export function createAccessCommandHandler(deps: {
                 context: `access_policy_set:${mode}`,
             });
 
-            const updated = await deps.getGuildPolicy(interaction.guildId);
+            const updated = await deps.getGuildPolicy(guildId);
             await interaction.reply({
                 content: truncateForDiscord(
                     [
@@ -171,12 +155,12 @@ export function createAccessCommandHandler(deps: {
 
         if (group === "policy" && subcommand === "reset") {
             const updated = await deps.stateStore.resetUserGroupPolicy(
-                interaction.guildId,
+                guildId,
                 interaction.user.id,
             );
 
             await deps.stateStore.appendAccessAuditLog({
-                guildId: interaction.guildId,
+                guildId,
                 actorId: interaction.user.id,
                 capability: "manager_mutate",
                 allowed: true,

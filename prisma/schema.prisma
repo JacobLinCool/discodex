@@ -7,13 +7,6 @@ datasource db {
   provider = "sqlite"
 }
 
-model SchemaMeta {
-  key   String @id @map("key")
-  value String @map("value")
-
-  @@map("schema_meta")
-}
-
 model GuildInstallation {
   guildId              String  @id @map("guild_id")
   categoryId           String  @map("category_id")
@@ -65,7 +58,7 @@ model Project {
   channelId                   String  @unique @map("channel_id")
   name                        String
   slug                        String
-  workspacePath               String  @map("workspace_path")
+  workspaceId                 String  @unique @map("workspace_id")
   status                      String
   defaultModel                String? @map("default_model")
   defaultReasoningEffort      String? @map("default_reasoning_effort")
@@ -112,7 +105,7 @@ model ThreadSetting {
   sandboxMode               String?  @map("sandbox_mode")
   webSearchMode             String?  @map("web_search_mode")
   networkAccessEnabled      Boolean? @map("network_access_enabled")
-  workspaceOverridePath     String?  @map("workspace_override_path")
+  worktreeName              String?  @map("worktree_name")
   additionalDirectoriesJson String   @default("[]") @map("additional_directories_json")
   updatedBy                 String   @map("updated_by")
   updatedAt                 Int      @map("updated_at")

@@ -30,13 +30,13 @@ import {
     type Project,
     type UserGroupPolicy,
 } from "../storage/state.js";
+import type { ManagedWorkspaceRuntime } from "../workspace/managed-workspace.js";
 import { isBotAdminPrincipal } from "./access-control.js";
 import { createAccessCommandHandler } from "./bot-access-command.js";
 import {
     asApprovalPolicy,
     asReasoningEffort,
     asSandboxMode,
-    assertAbsoluteDirectoryPath,
     asWebSearchMode,
     buildManagerActionCustomId,
     buildManagerPrompt,
@@ -55,6 +55,7 @@ import {
     type ManagerAction,
     type ManagerPlan,
 } from "./manager-schema.js";
+import { resolveGuildCommandContext } from "./interaction-context.js";
 
 // Centralized manager control-plane handlers and /access commands.
 export type CapabilityCheckArgs = {
@@ -76,16 +77,10 @@ export type ManagerControllerDeps = {
     config: AppConfig;
     logger: Logger;
     stateStore: BotStateStore;
+    workspaceRuntime: ManagedWorkspaceRuntime;
     checkCapability: (args: CapabilityCheckArgs) => Promise<AccessDecision>;
     getGuildPolicy: (guildId: string) => Promise<UserGroupPolicy>;
 };
-
-export function resolveManagerAuthorProfileId(
-    resolver: Pick<ManagerControllerDeps, "getProfileIdForDiscordUser">,
-    authorId: string,
-) {
-    return resolver.getProfileIdForDiscordUser(authorId);
-}
 
 export function createManagerController(deps: ManagerControllerDeps) {
     async function ensureRoleByName(guild: Guild, roleName: string) {
@@ -204,7 +199,10 @@ export function createManagerController(deps: ManagerControllerDeps) {
                 "- all other capabilities: off",
                 "",
                 "You can ask things like:",
-                "- create a project named API with workspace /absolute/path/to/repo",
+                "- create a project named API with a new git repository",
+                "- create a project named API by cloning https://github.com/org/repo.git",
+                "- create worktree feature-x for project API on branch feat/feature-x",
+                "- list worktrees for project API",
                 "- list projects",
                 "- archive project <name>",
                 "",
@@ -219,10 +217,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         message: import("discord.js").Message<true>,
         installation: GuildInstallation,
     ) {
-        const profileId = resolveManagerAuthorProfileId(
-            deps,
-            message.author.id,
-        );
+        const profileId = deps.getProfileIdForDiscordUser(message.author.id);
         const codex = await deps.getCodexForProfile(profileId);
         const member = message.member;
         const isAdmin = isBotAdminPrincipal(
@@ -471,6 +466,29 @@ export function createManagerController(deps: ManagerControllerDeps) {
         throw new Error("target project not found for manager action");
     }
 
+    function resolveRepositorySource(
+        action: Extract<ManagerAction, { type: "create_project" }>,
+    ) {
+        if (action.repository_source === "init") {
+            return {
+                type: "init" as const,
+            };
+        }
+
+        const cloneUrl = action.clone_url?.trim();
+        if (!cloneUrl) {
+            throw new Error(
+                "clone_url is required when repository_source is clone",
+            );
+        }
+
+        return {
+            type: "clone" as const,
+            source: cloneUrl,
+            branch: action.clone_branch?.trim() || null,
+        };
+    }
+
     async function executeManagerActions(args: {
         guild: Guild;
         installation: GuildInstallation;
@@ -482,39 +500,140 @@ export function createManagerController(deps: ManagerControllerDeps) {
         for (const action of args.actions) {
             switch (action.type) {
                 case "create_project": {
-                    assertAbsoluteDirectoryPath(action.workspace_path);
                     const channelName = slugifyProjectName(action.project_name);
-                    const created = await args.guild.channels.create({
-                        name: channelName,
-                        type: ChannelType.GuildForum,
-                        parent: args.installation.categoryId,
-                        reason: `Discodex manager action ${args.record.id}`,
-                    });
+                    const workspaceId = await deps.workspaceRuntime.allocateWorkspaceId(
+                        {
+                            baseName: channelName,
+                            isTaken: async (candidate) => {
+                                const existing =
+                                    await deps.stateStore.getProjectByWorkspaceId(
+                                        candidate,
+                                    );
+                                return Boolean(existing);
+                            },
+                        },
+                    );
 
-                    if (created.type !== ChannelType.GuildForum) {
-                        throw new Error(
-                            "failed to create forum channel for project",
-                        );
+                    try {
+                        await deps.workspaceRuntime.createRepository({
+                            workspaceId,
+                            source: resolveRepositorySource(action),
+                        });
+                    } catch (error) {
+                        await deps.workspaceRuntime
+                            .removeWorkspace(workspaceId)
+                            .catch(() => undefined);
+                        throw error;
                     }
 
-                    const project = await deps.stateStore.createProject({
-                        guildId: args.guild.id,
-                        channelId: created.id,
-                        name: action.project_name,
-                        slug: channelName,
-                        workspacePath: action.workspace_path,
-                        createdBy: args.record.requestedBy,
-                    });
+                    let createdChannelId: string | null = null;
+                    try {
+                        const created = await args.guild.channels.create({
+                            name: channelName,
+                            type: ChannelType.GuildForum,
+                            parent: args.installation.categoryId,
+                            reason: `Discodex manager action ${args.record.id}`,
+                        });
 
-                    await created.threads.create({
-                        name: "Welcome",
-                        message: {
-                            content: `Project initialized: **${project.name}**\nCreate a post to start a stateful Discodex thread.`,
-                        },
-                    });
+                        createdChannelId = created.id;
+                        if (created.type !== ChannelType.GuildForum) {
+                            throw new Error(
+                                "failed to create forum channel for project",
+                            );
+                        }
+
+                        const project = await deps.stateStore.createProject({
+                            guildId: args.guild.id,
+                            channelId: created.id,
+                            name: action.project_name,
+                            slug: channelName,
+                            workspaceId,
+                            createdBy: args.record.requestedBy,
+                        });
+
+                        await created.threads.create({
+                            name: "Welcome",
+                            message: {
+                                content: `Project initialized: **${project.name}**\nCreate a post to start a stateful Discodex thread.`,
+                            },
+                        });
+
+                        outputLines.push(
+                            `Created project **${project.name}** in <#${project.channelId}> with workspace_id \`${project.workspaceId}\`.`,
+                        );
+                    } catch (error) {
+                        if (createdChannelId) {
+                            const channel = await args.guild.channels
+                                .fetch(createdChannelId)
+                                .catch(() => null);
+                            await channel
+                                ?.delete(
+                                    `cleanup failed create_project action ${args.record.id}`,
+                                )
+                                .catch(() => undefined);
+                        }
+
+                        await deps.workspaceRuntime
+                            .removeWorkspace(workspaceId)
+                            .catch(() => undefined);
+                        throw error;
+                    }
+                    break;
+                }
+                case "create_worktree": {
+                    const project = await resolveProjectForAction(
+                        args.guild.id,
+                        action,
+                    );
+                    const createdWorktree =
+                        await deps.workspaceRuntime.createWorktree({
+                            workspaceId: project.workspaceId,
+                            worktreeName: action.worktree_name,
+                            branchName: action.branch_name,
+                            startRef: action.start_ref ?? "HEAD",
+                        });
+                    outputLines.push(
+                        `Created worktree \`${createdWorktree.name}\` for **${project.name}** on branch \`${createdWorktree.branch ?? action.branch_name}\`.`,
+                    );
+                    break;
+                }
+                case "list_worktrees": {
+                    const project = await resolveProjectForAction(
+                        args.guild.id,
+                        action,
+                    );
+                    const worktrees = await deps.workspaceRuntime.listWorktrees(
+                        project.workspaceId,
+                    );
+                    if (worktrees.length === 0) {
+                        outputLines.push(
+                            `No managed worktrees found for **${project.name}**.`,
+                        );
+                        break;
+                    }
 
                     outputLines.push(
-                        `Created project **${project.name}** in <#${project.channelId}> with workspace \`${project.workspacePath}\`.`,
+                        [
+                            `Worktrees for **${project.name}**:`,
+                            ...worktrees.map(
+                                (worktree) =>
+                                    `- ${worktree.name}; branch=${worktree.branch ?? "(detached)"}`,
+                            ),
+                        ].join("\n"),
+                    );
+                    break;
+                }
+                case "delete_worktree": {
+                    const project = await resolveProjectForAction(
+                        args.guild.id,
+                        action,
+                    );
+                    await deps.workspaceRuntime.deleteWorktree({
+                        workspaceId: project.workspaceId,
+                        worktreeName: action.worktree_name,
+                    });
+                    outputLines.push(
+                        `Deleted worktree \`${action.worktree_name}\` for **${project.name}**.`,
                     );
                     break;
                 }
@@ -589,7 +708,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
                             projects
                                 .map(
                                     (project) =>
-                                        `- ${project.name} (<#${project.channelId}>) status=${project.status}`,
+                                        `- ${project.name} (<#${project.channelId}>) status=${project.status} workspace_id=${project.workspaceId}`,
                                 )
                                 .join("\n"),
                     );
@@ -902,34 +1021,16 @@ export function createManagerController(deps: ManagerControllerDeps) {
     async function handleManagerCommand(
         interaction: ChatInputCommandInteraction,
     ) {
-        if (
-            !interaction.inGuild() ||
-            !interaction.guildId ||
-            !interaction.guild
-        ) {
-            await interaction.reply({
-                content: "This command can only be used in a guild.",
-                ephemeral: true,
-            });
+        const context = await resolveGuildCommandContext({
+            interaction,
+            stateStore: deps.stateStore,
+        });
+        if (!context) {
             return;
         }
-
-        const installation = await deps.stateStore.getGuildInstallation(
-            interaction.guildId,
-        );
-        if (!installation) {
-            await interaction.reply({
-                content: "Guild is not initialized. Run /init first.",
-                ephemeral: true,
-            });
-            return;
-        }
-
-        const member = await interaction.guild.members
-            .fetch(interaction.user.id)
-            .catch(() => null);
+        const { guild, guildId, installation, member } = context;
         const debugDecision = await deps.checkCapability({
-            guild: interaction.guild,
+            guild,
             installation,
             member,
             actorId: interaction.user.id,
@@ -957,7 +1058,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         const mode = interaction.options.getString("mode", true);
         const enabled = mode === "on";
         await deps.stateStore.setGuildManagerDebugEnabled(
-            interaction.guildId,
+            guildId,
             enabled,
         );
 

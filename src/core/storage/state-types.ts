@@ -70,7 +70,7 @@ export interface Project {
     channelId: string;
     name: string;
     slug: string;
-    workspacePath: string;
+    workspaceId: string;
     status: ProjectStatus;
     defaultModel: string | null;
     defaultReasoningEffort: ModelReasoningEffort | null;
@@ -105,7 +105,7 @@ export interface ThreadSettings {
     sandboxMode: SandboxMode | null;
     webSearchMode: WebSearchMode | null;
     networkAccessEnabled: boolean | null;
-    workspaceOverridePath: string | null;
+    worktreeName: string | null;
     additionalDirectories: string[];
     updatedBy: string;
     updatedAt: number;
@@ -148,7 +148,7 @@ export interface CreateProjectInput {
     channelId: string;
     name: string;
     slug: string;
-    workspacePath: string;
+    workspaceId: string;
     createdBy: string;
     defaultModel?: string | null;
     defaultReasoningEffort?: ModelReasoningEffort | null;
@@ -175,7 +175,7 @@ export interface SetThreadSettingsInput {
     sandboxMode?: SandboxMode | null;
     webSearchMode?: WebSearchMode | null;
     networkAccessEnabled?: boolean | null;
-    workspaceOverridePath?: string | null;
+    worktreeName?: string | null;
     additionalDirectories?: string[];
 }
 

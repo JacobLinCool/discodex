@@ -60,39 +60,110 @@ function fromDbTimestampRequired(value: number): number {
     return value * 1000;
 }
 
-function parseStringArray(value: string | null | undefined): string[] {
-    if (!value) return [];
+function formatInvalidValue(value: unknown) {
+    if (typeof value === "string") {
+        return JSON.stringify(value);
+    }
+    if (value === null) {
+        return "null";
+    }
+    if (value === undefined) {
+        return "undefined";
+    }
+    return JSON.stringify(value);
+}
+
+function parseStringArray(
+    value: string | null | undefined,
+    fieldName: string,
+    options?: { allowMissing?: boolean },
+): string[] {
+    if (value === null || value === undefined) {
+        if (options?.allowMissing) {
+            return [];
+        }
+        throw new Error(
+            `Invalid ${fieldName}: expected JSON string array, got ${formatInvalidValue(value)}`,
+        );
+    }
+
     try {
         const parsed = JSON.parse(value) as unknown;
-        if (!Array.isArray(parsed)) return [];
-        return parsed.filter(
-            (entry): entry is string => typeof entry === "string",
+        if (!Array.isArray(parsed)) {
+            throw new Error(
+                `Invalid ${fieldName}: expected JSON array, got ${formatInvalidValue(parsed)}`,
+            );
+        }
+
+        for (const entry of parsed) {
+            if (typeof entry !== "string") {
+                throw new Error(
+                    `Invalid ${fieldName}: expected all entries to be string, got ${formatInvalidValue(entry)}`,
+                );
+            }
+        }
+
+        return parsed;
+    } catch (error) {
+        if (error instanceof Error && error.message.startsWith("Invalid ")) {
+            throw error;
+        }
+        throw new Error(
+            `Invalid ${fieldName}: failed to parse JSON array from ${formatInvalidValue(value)}`,
         );
-    } catch {
-        return [];
     }
 }
 
 function parseModelReasoningEffort(
     value: string | null,
+    fieldName: string,
 ): ModelReasoningEffort | null {
     if (!value) return null;
-    return isModelReasoningEffort(value) ? value : null;
+    if (!isModelReasoningEffort(value)) {
+        throw new Error(
+            `Invalid ${fieldName}: unsupported reasoning effort ${formatInvalidValue(value)}`,
+        );
+    }
+    return value;
 }
 
-function parseApprovalMode(value: string | null): ApprovalMode | null {
+function parseApprovalMode(
+    value: string | null,
+    fieldName: string,
+): ApprovalMode | null {
     if (!value) return null;
-    return isApprovalMode(value) ? value : null;
+    if (!isApprovalMode(value)) {
+        throw new Error(
+            `Invalid ${fieldName}: unsupported approval mode ${formatInvalidValue(value)}`,
+        );
+    }
+    return value;
 }
 
-function parseSandboxMode(value: string | null): SandboxMode | null {
+function parseSandboxMode(
+    value: string | null,
+    fieldName: string,
+): SandboxMode | null {
     if (!value) return null;
-    return isSandboxMode(value) ? value : null;
+    if (!isSandboxMode(value)) {
+        throw new Error(
+            `Invalid ${fieldName}: unsupported sandbox mode ${formatInvalidValue(value)}`,
+        );
+    }
+    return value;
 }
 
-function parseWebSearchMode(value: string | null): WebSearchMode | null {
+function parseWebSearchMode(
+    value: string | null,
+    fieldName: string,
+): WebSearchMode | null {
     if (!value) return null;
-    return isWebSearchMode(value) ? value : null;
+    if (!isWebSearchMode(value)) {
+        throw new Error(
+            `Invalid ${fieldName}: unsupported web search mode ${formatInvalidValue(value)}`,
+        );
+    }
+    return value;
 }
 
 export function isRunJobStatus(value: string): value is RunJobStatus {
@@ -163,15 +234,25 @@ export function toProject(row: DbProject): Project {
         channelId: row.channelId,
         name: row.name,
         slug: row.slug,
-        workspacePath: row.workspacePath,
+        workspaceId: row.workspaceId,
         status: row.status as ProjectStatus,
         defaultModel: row.defaultModel,
         defaultReasoningEffort: parseModelReasoningEffort(
             row.defaultReasoningEffort,
+            "projects.default_reasoning_effort",
         ),
-        defaultApprovalPolicy: parseApprovalMode(row.defaultApprovalPolicy),
-        defaultSandboxMode: parseSandboxMode(row.defaultSandboxMode),
-        defaultWebSearchMode: parseWebSearchMode(row.defaultWebSearchMode),
+        defaultApprovalPolicy: parseApprovalMode(
+            row.defaultApprovalPolicy,
+            "projects.default_approval_policy",
+        ),
+        defaultSandboxMode: parseSandboxMode(
+            row.defaultSandboxMode,
+            "projects.default_sandbox_mode",
+        ),
+        defaultWebSearchMode: parseWebSearchMode(
+            row.defaultWebSearchMode,
+            "projects.default_web_search_mode",
+        ),
         defaultNetworkAccessEnabled: row.defaultNetworkAccessEnabled,
         createdBy: row.createdBy,
         createdAt: fromDbTimestampRequired(row.createdAt),
@@ -199,13 +280,28 @@ export function toThreadSettings(row: DbThreadSetting): ThreadSettings {
     return {
         discordThreadId: row.discordThreadId,
         model: row.model,
-        reasoningEffort: parseModelReasoningEffort(row.reasoningEffort),
-        approvalPolicy: parseApprovalMode(row.approvalPolicy),
-        sandboxMode: parseSandboxMode(row.sandboxMode),
-        webSearchMode: parseWebSearchMode(row.webSearchMode),
+        reasoningEffort: parseModelReasoningEffort(
+            row.reasoningEffort,
+            "thread_settings.reasoning_effort",
+        ),
+        approvalPolicy: parseApprovalMode(
+            row.approvalPolicy,
+            "thread_settings.approval_policy",
+        ),
+        sandboxMode: parseSandboxMode(
+            row.sandboxMode,
+            "thread_settings.sandbox_mode",
+        ),
+        webSearchMode: parseWebSearchMode(
+            row.webSearchMode,
+            "thread_settings.web_search_mode",
+        ),
         networkAccessEnabled: row.networkAccessEnabled,
-        workspaceOverridePath: row.workspaceOverridePath,
-        additionalDirectories: parseStringArray(row.additionalDirectoriesJson),
+        worktreeName: row.worktreeName,
+        additionalDirectories: parseStringArray(
+            row.additionalDirectoriesJson,
+            "thread_settings.additional_directories_json",
+        ),
         updatedBy: row.updatedBy,
         updatedAt: fromDbTimestampRequired(row.updatedAt),
     };
@@ -221,7 +317,11 @@ export function toRunJob(row: DbRunJob): RunJob {
         authorId: row.authorId,
         status: row.status as RunJobStatus,
         attemptCount: row.attemptCount,
-        responseMessageIds: parseStringArray(row.responseMessageIds),
+        responseMessageIds: parseStringArray(
+            row.responseMessageIds,
+            "run_jobs.response_message_ids",
+            { allowMissing: true },
+        ),
         errorMessage: row.errorMessage,
         createdAt: fromDbTimestampRequired(row.createdAt),
         updatedAt: fromDbTimestampRequired(row.updatedAt),
@@ -250,14 +350,16 @@ export function toManagerActionRecord(
 }
 
 export function toAccessAuditLog(row: DbAccessAuditLog): AccessAuditLog {
-    const capability = isCapabilityKey(row.capability)
-        ? row.capability
-        : "thread_chat";
+    if (!isCapabilityKey(row.capability)) {
+        throw new Error(
+            `Invalid access_audit_logs.capability: ${formatInvalidValue(row.capability)}`,
+        );
+    }
     return {
         id: row.id,
         guildId: row.guildId,
         actorId: row.actorId,
-        capability,
+        capability: row.capability,
         allowed: row.allowed,
         source: row.source,
         context: row.context,
@@ -271,18 +373,33 @@ export function parseThreadSettingState(row: {
     sandboxMode: string | null;
     webSearchMode: string | null;
     networkAccessEnabled: boolean | null;
-    workspaceOverridePath: string | null;
+    worktreeName: string | null;
     additionalDirectoriesJson: string | null;
     model: string | null;
 }) {
     return {
         model: row.model,
-        reasoningEffort: parseModelReasoningEffort(row.reasoningEffort),
-        approvalPolicy: parseApprovalMode(row.approvalPolicy),
-        sandboxMode: parseSandboxMode(row.sandboxMode),
-        webSearchMode: parseWebSearchMode(row.webSearchMode),
+        reasoningEffort: parseModelReasoningEffort(
+            row.reasoningEffort,
+            "thread_settings.reasoning_effort",
+        ),
+        approvalPolicy: parseApprovalMode(
+            row.approvalPolicy,
+            "thread_settings.approval_policy",
+        ),
+        sandboxMode: parseSandboxMode(
+            row.sandboxMode,
+            "thread_settings.sandbox_mode",
+        ),
+        webSearchMode: parseWebSearchMode(
+            row.webSearchMode,
+            "thread_settings.web_search_mode",
+        ),
         networkAccessEnabled: row.networkAccessEnabled,
-        workspaceOverridePath: row.workspaceOverridePath,
-        additionalDirectories: parseStringArray(row.additionalDirectoriesJson),
+        worktreeName: row.worktreeName,
+        additionalDirectories: parseStringArray(
+            row.additionalDirectoriesJson,
+            "thread_settings.additional_directories_json",
+        ),
     };
 }

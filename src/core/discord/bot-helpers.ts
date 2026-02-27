@@ -25,7 +25,9 @@ import {
     isWebSearchMode,
 } from "../codex-options.js";
 import type { AppConfig } from "../config.js";
+import { formatError } from "../errors.js";
 import type { Project, ThreadSettings } from "../storage/state.js";
+import type { ManagedWorkspaceRuntime } from "../workspace/managed-workspace.js";
 import type { ManagerAction } from "./manager-schema.js";
 
 const managerActionIdSchema = z.object({
@@ -35,9 +37,7 @@ const managerActionIdSchema = z.object({
 });
 
 // Utility helpers shared by manager, thread runtime, and slash command handlers.
-export function formatError(error: unknown) {
-    return error instanceof Error ? error.message : String(error);
-}
+export { formatError };
 
 export function isInteractionAdmin(interaction: ChatInputCommandInteraction) {
     return (
@@ -54,20 +54,6 @@ export function slugifyProjectName(name: string) {
         .replace(/-+/g, "-")
         .replace(/^-+|-+$/g, "");
     return normalized.length > 0 ? normalized.slice(0, 96) : "project";
-}
-
-export function assertAbsoluteDirectoryPath(workspacePath: string) {
-    if (!path.isAbsolute(workspacePath)) {
-        throw new Error(`workspace path must be absolute: ${workspacePath}`);
-    }
-    if (!existsSync(workspacePath)) {
-        throw new Error(`workspace path does not exist: ${workspacePath}`);
-    }
-
-    const stat = statSync(workspacePath);
-    if (!stat.isDirectory()) {
-        throw new Error(`workspace path is not a directory: ${workspacePath}`);
-    }
 }
 
 export function ensureDirectoryPath(directoryPath: string, label: string) {
@@ -133,7 +119,16 @@ export function summarizeActions(actions: ManagerAction[]) {
         .map((action, index) => {
             switch (action.type) {
                 case "create_project":
-                    return `${index + 1}. create project \`${action.project_name}\` at \`${action.workspace_path}\``;
+                    if (action.repository_source === "clone") {
+                        return `${index + 1}. create project \`${action.project_name}\` by cloning \`${action.clone_url}\`${action.clone_branch ? ` (branch ${action.clone_branch})` : ""}`;
+                    }
+                    return `${index + 1}. create project \`${action.project_name}\` with new git repository`;
+                case "create_worktree":
+                    return `${index + 1}. create worktree \`${action.worktree_name}\` on branch \`${action.branch_name}\`${action.start_ref ? ` from ${action.start_ref}` : ""}`;
+                case "list_worktrees":
+                    return `${index + 1}. list worktrees`;
+                case "delete_worktree":
+                    return `${index + 1}. delete worktree \`${action.worktree_name}\``;
                 case "rename_project":
                     return `${index + 1}. rename project to \`${action.new_name}\``;
                 case "archive_project":
@@ -709,7 +704,7 @@ export function buildManagerPrompt(args: {
             : args.projects
                   .map(
                       (project) =>
-                          `- id=${project.id}; channel_id=${project.channelId}; name=${project.name}; status=${project.status}; workspace=${project.workspacePath}`,
+                          `- id=${project.id}; channel_id=${project.channelId}; name=${project.name}; status=${project.status}; workspace_id=${project.workspaceId}`,
                   )
                   .join("\n");
 
@@ -719,8 +714,10 @@ export function buildManagerPrompt(args: {
         "If user intent is unclear, set kind='reply' and fill clarification_question.",
         "Use kind='propose_actions' only when input is actionable.",
         "Mutating actions should set requires_confirmation=true.",
-        "Never invent workspace paths.",
-        "For create_project you must include project_name and absolute workspace_path.",
+        "Never invent repository/worktree identifiers or git sources.",
+        "For create_project include repository_source ('init' or 'clone').",
+        "If repository_source='clone', include clone_url and optional clone_branch.",
+        "For create_worktree include worktree_name and branch_name. Use start_ref only when asked.",
         "",
         `Guild: ${args.guildName} (${args.guildId})`,
         `Requester: ${args.requesterDisplayName} (${args.requesterId})`,
@@ -762,6 +759,7 @@ export function renderThreadSettings(
     settings: ThreadSettings,
     project: Project,
     config: AppConfig,
+    workspaceRuntime: ManagedWorkspaceRuntime,
 ) {
     const effectiveModel =
         settings.model ??
@@ -794,8 +792,10 @@ export function renderThreadSettings(
         project.defaultNetworkAccessEnabled ??
         config.DEFAULT_NETWORK_ACCESS_ENABLED;
 
-    const effectiveWorkspace =
-        settings.workspaceOverridePath ?? project.workspacePath;
+    const effectiveWorkingDirectory = workspaceRuntime.resolveWorkingDirectory(
+        project.workspaceId,
+        settings.worktreeName,
+    );
 
     return [
         "Thread settings:",
@@ -811,7 +811,7 @@ export function renderThreadSettings(
                   ? "true"
                   : "false"
         }`,
-        `- workspace_override_path: ${settings.workspaceOverridePath ?? "(inherit)"}`,
+        `- worktree_name: ${settings.worktreeName ?? "(repository)"}`,
         "",
         "Effective runtime:",
         `- model: ${effectiveModel}`,
@@ -820,23 +820,31 @@ export function renderThreadSettings(
         `- sandbox_mode: ${effectiveSandbox}`,
         `- web_search_mode: ${effectiveWebSearch}`,
         `- network_access_enabled: ${effectiveNetworkAccess ? "true" : "false"}`,
-        `- workspace_path: ${effectiveWorkspace}`,
+        `- workspace_id: ${project.workspaceId}`,
+        `- working_directory: ${effectiveWorkingDirectory}`,
     ].join("\n");
 }
 
-export function resolveThreadOptions(args: {
+export async function resolveThreadOptions(args: {
     config: AppConfig;
     project: Project;
     settings: ThreadSettings;
-}): { workspacePath: string; threadOptions: ThreadOptions } {
-    const workspacePath =
-        args.settings.workspaceOverridePath ?? args.project.workspacePath;
-
-    assertAbsoluteDirectoryPath(workspacePath);
+    workspaceRuntime: ManagedWorkspaceRuntime;
+}): Promise<{ workingDirectory: string; threadOptions: ThreadOptions }> {
+    const workingDirectory = args.workspaceRuntime.resolveWorkingDirectory(
+        args.project.workspaceId,
+        args.settings.worktreeName,
+    );
+    if (args.settings.worktreeName) {
+        await args.workspaceRuntime.assertWorktreeExists({
+            workspaceId: args.project.workspaceId,
+            worktreeName: args.settings.worktreeName,
+        });
+    }
+    await args.workspaceRuntime.assertGitRepository(workingDirectory);
 
     const threadOptions: ThreadOptions = {
-        workingDirectory: workspacePath,
-        skipGitRepoCheck: true,
+        workingDirectory,
         model:
             args.settings.model ??
             args.project.defaultModel ??
@@ -873,17 +881,17 @@ export function resolveThreadOptions(args: {
     }
 
     return {
-        workspacePath,
+        workingDirectory,
         threadOptions,
     };
 }
 
-export function parseWorkspaceOverrideInput(
+export function parseWorktreeNameInput(
     raw: string | null,
 ): string | null | undefined {
     if (raw === null) return undefined;
     const trimmed = raw.trim();
     if (!trimmed) return undefined;
     if (trimmed === "-" || trimmed === "__clear__") return null;
-    return trimmed;
+    return trimmed.toLowerCase();
 }

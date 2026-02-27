@@ -19,6 +19,9 @@ const projectDefaultsSchema = z
 
 const MANAGER_ACTION_TYPE_VALUES = [
     "create_project",
+    "create_worktree",
+    "list_worktrees",
+    "delete_worktree",
     "rename_project",
     "archive_project",
     "restore_project",
@@ -39,9 +42,14 @@ const MANAGER_ACTION_REQUIRED_KEYS = [
     "type",
     "channel_id",
     "project_name",
-    "workspace_path",
     "new_name",
     "defaults",
+    "repository_source",
+    "clone_url",
+    "clone_branch",
+    "worktree_name",
+    "branch_name",
+    "start_ref",
 ] as const;
 
 const MANAGER_DEFAULTS_REQUIRED_KEYS = [
@@ -58,7 +66,47 @@ const managerActionSchema = z.discriminatedUnion("type", [
         .object({
             type: z.literal("create_project"),
             project_name: z.string().trim().min(1),
-            workspace_path: z.string().trim().min(1),
+            repository_source: z.enum(["init", "clone"]),
+            clone_url: z.string().trim().min(1).optional(),
+            clone_branch: z.string().trim().min(1).optional(),
+        })
+        .strict()
+        .superRefine((action, context) => {
+            if (
+                action.repository_source === "clone" &&
+                !action.clone_url?.trim()
+            ) {
+                context.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message:
+                        "clone_url is required when repository_source is clone",
+                    path: ["clone_url"],
+                });
+            }
+        }),
+    z
+        .object({
+            type: z.literal("create_worktree"),
+            channel_id: z.string().trim().min(1).optional(),
+            project_name: z.string().trim().min(1).optional(),
+            worktree_name: z.string().trim().min(1),
+            branch_name: z.string().trim().min(1),
+            start_ref: z.string().trim().min(1).optional(),
+        })
+        .strict(),
+    z
+        .object({
+            type: z.literal("list_worktrees"),
+            channel_id: z.string().trim().min(1).optional(),
+            project_name: z.string().trim().min(1).optional(),
+        })
+        .strict(),
+    z
+        .object({
+            type: z.literal("delete_worktree"),
+            channel_id: z.string().trim().min(1).optional(),
+            project_name: z.string().trim().min(1).optional(),
+            worktree_name: z.string().trim().min(1),
         })
         .strict(),
     z
@@ -141,7 +189,6 @@ export const managerOutputSchema = {
                     },
                     channel_id: { type: ["string", "null"] },
                     project_name: { type: ["string", "null"] },
-                    workspace_path: { type: ["string", "null"] },
                     new_name: { type: ["string", "null"] },
                     defaults: {
                         type: ["object", "null"],
@@ -170,6 +217,15 @@ export const managerOutputSchema = {
                             },
                         },
                     },
+                    repository_source: {
+                        type: ["string", "null"],
+                        enum: ["init", "clone", null],
+                    },
+                    clone_url: { type: ["string", "null"] },
+                    clone_branch: { type: ["string", "null"] },
+                    worktree_name: { type: ["string", "null"] },
+                    branch_name: { type: ["string", "null"] },
+                    start_ref: { type: ["string", "null"] },
                 },
             },
         },
@@ -226,7 +282,25 @@ function sanitizeAction(value: unknown): unknown {
     switch (actionType) {
         case "create_project":
             copyNonNullField(normalized, action, "project_name");
-            copyNonNullField(normalized, action, "workspace_path");
+            copyNonNullField(normalized, action, "repository_source");
+            copyNonNullField(normalized, action, "clone_url");
+            copyNonNullField(normalized, action, "clone_branch");
+            return normalized;
+        case "create_worktree":
+            copyNonNullField(normalized, action, "channel_id");
+            copyNonNullField(normalized, action, "project_name");
+            copyNonNullField(normalized, action, "worktree_name");
+            copyNonNullField(normalized, action, "branch_name");
+            copyNonNullField(normalized, action, "start_ref");
+            return normalized;
+        case "list_worktrees":
+            copyNonNullField(normalized, action, "channel_id");
+            copyNonNullField(normalized, action, "project_name");
+            return normalized;
+        case "delete_worktree":
+            copyNonNullField(normalized, action, "channel_id");
+            copyNonNullField(normalized, action, "project_name");
+            copyNonNullField(normalized, action, "worktree_name");
             return normalized;
         case "rename_project":
             copyNonNullField(normalized, action, "channel_id");
@@ -280,6 +354,8 @@ export function parseManagerPlan(raw: string): ManagerPlan {
 export function isMutatingAction(action: ManagerAction): boolean {
     return (
         action.type === "create_project" ||
+        action.type === "create_worktree" ||
+        action.type === "delete_worktree" ||
         action.type === "rename_project" ||
         action.type === "archive_project" ||
         action.type === "restore_project" ||

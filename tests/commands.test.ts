@@ -57,3 +57,27 @@ test("/access policy set capability includes auth_manage_self", () => {
         true,
     );
 });
+
+test("/thread settings set uses worktree_name instead of workspace_override_path", () => {
+    const thread = findCommand("thread");
+    assert.ok(thread);
+
+    const options = (thread.options ?? []) as CommandOption[];
+    const settingsGroup = options.find((option) => option.name === "settings");
+    assert.ok(settingsGroup);
+
+    const setSubcommand = (settingsGroup?.options ?? []).find(
+        (option) => option.name === "set",
+    );
+    assert.ok(setSubcommand);
+
+    const setOptions = setSubcommand?.options ?? [];
+    assert.equal(
+        setOptions.some((option) => option.name === "worktree_name"),
+        true,
+    );
+    assert.equal(
+        setOptions.some((option) => option.name === "workspace_override_path"),
+        false,
+    );
+});

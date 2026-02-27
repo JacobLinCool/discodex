@@ -1,4 +1,5 @@
 import type { Logger } from "winston";
+import { formatError } from "../errors.js";
 
 export function chunkText(input: string, size: number) {
     const text = input.trim();
@@ -9,10 +10,6 @@ export function chunkText(input: string, size: number) {
         chunks.push(text.slice(i, i + size));
     }
     return chunks;
-}
-
-function formatError(error: unknown) {
-    return error instanceof Error ? error.message : String(error);
 }
 
 export function createKeyedQueueRunner(logger: Logger) {

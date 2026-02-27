@@ -1,18 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { execaSync } from "execa";
 import { BotStateStore } from "../src/core/storage/state.js";
-
-function toSqliteDatasourceUrl(dbPath: string) {
-    const resolved = path.resolve(dbPath).replace(/\\/g, "/");
-    if (resolved.startsWith("/")) {
-        return `file:${resolved}`;
-    }
-    return `file:/${resolved}`;
-}
+import { toSqliteDatasourceUrl } from "./helpers/sqlite.js";
+import { withTempDir } from "./helpers/tmp.js";
 
 function applyMigrations(dbPath: string) {
     execaSync("pnpm", ["run", "prisma:migrate:deploy"], {
@@ -25,17 +17,17 @@ function applyMigrations(dbPath: string) {
 }
 
 async function withStore(fn: (store: BotStateStore) => Promise<void>) {
-    const root = mkdtempSync(path.join(tmpdir(), "discodex-test-"));
-    const dbPath = path.join(root, "state.sqlite");
-    applyMigrations(dbPath);
-    const store = new BotStateStore(dbPath);
+    await withTempDir("discodex-test-", async (root) => {
+        const dbPath = path.join(root, "state.sqlite");
+        applyMigrations(dbPath);
+        const store = new BotStateStore(dbPath);
 
-    try {
-        await fn(store);
-    } finally {
-        await store.close();
-        rmSync(root, { recursive: true, force: true });
-    }
+        try {
+            await fn(store);
+        } finally {
+            await store.close();
+        }
+    });
 }
 
 test("upserts guild installation and toggles manager debug", async () => {
@@ -87,7 +79,7 @@ test("creates project and auto-creates thread settings", async () => {
             channelId: "project-chan-1",
             name: "API",
             slug: "api",
-            workspacePath: "/tmp/api",
+            workspaceId: "api",
             createdBy: "user-1",
             defaultNetworkAccessEnabled: true,
         });
@@ -99,6 +91,9 @@ test("creates project and auto-creates thread settings", async () => {
             parentChannelId: project.channelId,
             createdBy: "user-1",
         });
+        const byWorkspace = await store.getProjectByWorkspaceId("api");
+        assert.ok(byWorkspace);
+        assert.equal(byWorkspace.id, project.id);
 
         const settings = await store.getThreadSettings(
             projectThread.discordThreadId,
@@ -123,7 +118,7 @@ test("updates thread settings with partial fields", async () => {
             channelId: "project-chan-1",
             name: "API",
             slug: "api",
-            workspacePath: "/tmp/api",
+            workspaceId: "api",
             createdBy: "user-1",
         });
 
@@ -140,19 +135,19 @@ test("updates thread settings with partial fields", async () => {
             updatedBy: "user-2",
             model: "gpt-5-codex",
             networkAccessEnabled: true,
-            workspaceOverridePath: "/tmp/override",
+            worktreeName: "feature-x",
         });
 
         assert.equal(settings.model, "gpt-5-codex");
         assert.equal(settings.networkAccessEnabled, true);
-        assert.equal(settings.workspaceOverridePath, "/tmp/override");
+        assert.equal(settings.worktreeName, "feature-x");
 
         const cleared = await store.setThreadSettings({
             discordThreadId: "thread-1",
             updatedBy: "user-2",
-            workspaceOverridePath: null,
+            worktreeName: null,
         });
-        assert.equal(cleared.workspaceOverridePath, null);
+        assert.equal(cleared.worktreeName, null);
     });
 });
 
@@ -170,7 +165,7 @@ test("run job lifecycle supports pending -> processing -> done", async () => {
             channelId: "channel-1",
             name: "API",
             slug: "api",
-            workspacePath: "/tmp/api",
+            workspaceId: "api",
             createdBy: "user-1",
         });
         await store.ensureProjectThread({
@@ -218,7 +213,7 @@ test("recoverStaleProcessingJobs moves stale jobs back to pending", async () => 
             channelId: "channel-1",
             name: "API",
             slug: "api",
-            workspacePath: "/tmp/api",
+            workspaceId: "api",
             createdBy: "user-1",
         });
         await store.ensureProjectThread({

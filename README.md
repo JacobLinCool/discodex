@@ -50,7 +50,9 @@ Discodex Discord bot for guild servers with project channels and stateful thread
 
 In manager channel, admins can use natural language requests such as:
 
-- `create a project named api with workspace /absolute/path/to/repo`
+- `create a project named api with a new git repository`
+- `create a project named api by cloning https://github.com/org/repo.git`
+- `create worktree feature-x for project api on branch feat/feature-x`
 - `list projects`
 - `archive project api`
 
@@ -70,6 +72,7 @@ Common runtime:
 - `CODEX_BIN`
 - `CODEX_ENV_PASSTHROUGH` (optional comma-separated whitelist additions)
 - `DISCODEX_BOT_WORKSPACE`
+- `DISCODEX_WORKSPACE_ROOT`
 - `DISCODEX_STATE_DB_PATH`
 - `LOG_LEVEL`
 - `LOG_DIR`
@@ -118,7 +121,7 @@ Shared/auth rules:
 - Every entry in `DISCODEX_CODEX_HOME_SHARED` is symlinked from profile home to base home.
 - Existing conflicting files/directories/symlinks are force-replaced.
 - `default/auth.json` is symlinked to `base/auth.json`.
-- `user/<id>/auth.json` must be a local file; if an old symlink is found, Discodex copies target content and converts it to a local file.
+- `user/<id>/auth.json` must be a local file; symlink is rejected as invalid.
 - If user auth file does not exist, Discodex does not create a placeholder file.
 
 Per-user auth commands:
@@ -135,6 +138,12 @@ pnpm run prisma:migrate:deploy
 pnpm run validate
 pnpm start
 ```
+
+`pnpm start` does not run migrations. Run `pnpm run prisma:migrate:deploy` before starting the bot.
+
+If you are upgrading from an older build that used the internal migration runner, run one of:
+- reset the SQLite database file and then run `pnpm run prisma:migrate:deploy`
+- baseline manually with Prisma migrate resolve before deploy
 
 ## Prisma
 
@@ -163,5 +172,6 @@ pnpm run db:inspect
 
 ## Notes
 
-- Workspace paths for project creation must be absolute existing directories.
+- Managed repositories are stored at `<DISCODEX_WORKSPACE_ROOT>/<workspace-id>/repository`.
+- Managed worktrees are stored at `<DISCODEX_WORKSPACE_ROOT>/<workspace-id>/worktree/<worktree-name>`.
 - Project threads show Discodex intermediate progress in a single throttled status message to avoid Discord rate-limit pressure.

@@ -1,10 +1,8 @@
 import { Codex } from "@openai/codex-sdk";
 import {
-    copyFile,
     lstat,
     mkdir,
     readlink,
-    rename,
     rm,
     stat,
     symlink,
@@ -12,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { isNotFoundError } from "./errors.js";
 
 export type CodexProfileId = "default" | string;
 export type ProfileKind = "default" | "user";
@@ -77,15 +76,6 @@ function normalizeSharedEntry(entry: string) {
 function dedupeSharedEntries(entries: string[]) {
     const ordered = entries.map((entry) => normalizeSharedEntry(entry));
     return Array.from(new Set(ordered));
-}
-
-function isNotFoundError(error: unknown): error is NodeJS.ErrnoException {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        (error as NodeJS.ErrnoException).code === "ENOENT"
-    );
 }
 
 function isLikelyFileSharedEntry(entry: string) {
@@ -169,24 +159,15 @@ export function createCodexProfileRuntime(
         await localBaseBootstrapPromise;
     }
 
-    async function ensureUserAuthFile(authPath: string) {
+    async function assertUserAuthFileIsLocal(authPath: string) {
         let authStat: Awaited<ReturnType<typeof lstat>>;
         try {
             authStat = await lstat(authPath);
-        } catch {
-            return;
-        }
-
-        if (authStat.isSymbolicLink()) {
-            const linkTarget = await readlink(authPath);
-            const resolvedTarget = path.isAbsolute(linkTarget)
-                ? linkTarget
-                : path.resolve(path.dirname(authPath), linkTarget);
-            const tempPath = `${authPath}.tmp-${Date.now()}`;
-            await copyFile(resolvedTarget, tempPath);
-            await rm(authPath, { force: true });
-            await rename(tempPath, authPath);
-            return;
+        } catch (error) {
+            if (isNotFoundError(error)) {
+                return;
+            }
+            throw error;
         }
 
         if (authStat.isFile()) {
@@ -194,7 +175,7 @@ export function createCodexProfileRuntime(
         }
 
         throw new Error(
-            `user profile auth.json must be a file or symlink: ${authPath}`,
+            `user profile auth.json must be a local file: ${authPath}`,
         );
     }
 
@@ -277,7 +258,7 @@ export function createCodexProfileRuntime(
             return;
         }
 
-        await ensureUserAuthFile(authPath);
+        await assertUserAuthFileIsLocal(authPath);
     }
 
     return {

@@ -31,9 +31,14 @@ test("manager output schema provides strict required arrays", () => {
         "type",
         "channel_id",
         "project_name",
-        "workspace_path",
         "new_name",
         "defaults",
+        "repository_source",
+        "clone_url",
+        "clone_branch",
+        "worktree_name",
+        "branch_name",
+        "start_ref",
     ]);
     assert.deepEqual(actionsItems.properties.defaults.required, [
         "model",
@@ -55,7 +60,7 @@ test("parseManagerPlan accepts valid create_project action", () => {
                 {
                     type: "create_project",
                     project_name: "test project",
-                    workspace_path: "/Users/example/repo",
+                    repository_source: "init",
                 },
             ],
         }),
@@ -77,9 +82,14 @@ test("parseManagerPlan normalizes null-heavy action payload from output schema",
                     type: "create_project",
                     channel_id: null,
                     project_name: "test project",
-                    workspace_path: "/Users/example/repo",
                     new_name: null,
                     defaults: null,
+                    repository_source: "clone",
+                    clone_url: "https://github.com/org/repo.git",
+                    clone_branch: null,
+                    worktree_name: null,
+                    branch_name: null,
+                    start_ref: null,
                 },
             ],
         }),
@@ -89,6 +99,29 @@ test("parseManagerPlan normalizes null-heavy action payload from output schema",
     assert.equal(plan.reply, undefined);
     assert.equal(plan.clarification_question, undefined);
     assert.equal(plan.actions[0]?.type, "create_project");
+});
+
+test("parseManagerPlan accepts valid create_worktree action", () => {
+    const plan = parseManagerPlan(
+        JSON.stringify({
+            kind: "propose_actions",
+            reply: "ok",
+            requires_confirmation: true,
+            actions: [
+                {
+                    type: "create_worktree",
+                    channel_id: "123",
+                    project_name: "api",
+                    worktree_name: "feature-x",
+                    branch_name: "feat/feature-x",
+                    start_ref: "HEAD",
+                },
+            ],
+        }),
+    );
+
+    assert.equal(plan.kind, "propose_actions");
+    assert.equal(plan.actions[0]?.type, "create_worktree");
 });
 
 test("parseManagerPlan rejects invalid action payload", () => {

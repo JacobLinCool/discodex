@@ -102,9 +102,9 @@ export function buildApplicationCommands() {
                         )
                         .addStringOption((option) =>
                             option
-                                .setName("workspace_override_path")
+                                .setName("worktree_name")
                                 .setDescription(
-                                    "Absolute workspace path override",
+                                    "Managed worktree name (`-` to clear)",
                                 )
                                 .setRequired(false),
                         ),
