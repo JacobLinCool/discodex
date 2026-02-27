@@ -1,7 +1,7 @@
 {
-    "name": "discordex",
+    "name": "discodex",
     "version": "0.3.0",
-    "description": "Discordex Discord bot for guild projects and stateful threads",
+    "description": "Discodex Discord bot for guild projects and stateful threads",
     "type": "module",
     "scripts": {
         "start": "pnpm run prisma:migrate:deploy && tsx src/core/app.ts",
@@ -19,7 +19,7 @@
     },
     "keywords": [
         "discord",
-        "discordex",
+        "discodex",
         "agent",
         "prisma"
     ],

@@ -52,7 +52,7 @@ export function resolveAccessDecision(args: {
         }
         return {
             allowed: true,
-            reason: "Member has discordex admin role.",
+            reason: "Member has discodex admin role.",
             source: "admin_role",
         };
     }
@@ -60,7 +60,7 @@ export function resolveAccessDecision(args: {
     if (!args.member?.roles.cache.has(args.installation.userRoleId)) {
         return {
             allowed: false,
-            reason: "Member does not have discordex user role.",
+            reason: "Member does not have discodex user role.",
             source: "missing_user_role",
         };
     }

@@ -2,7 +2,7 @@ import type { Logger } from "winston";
 
 export function chunkText(input: string, size: number) {
     const text = input.trim();
-    if (!text) return ["Discordex 沒有回傳內容。"];
+    if (!text) return ["Discodex 沒有回傳內容。"];
 
     const chunks: string[] = [];
     for (let i = 0; i < text.length; i += size) {

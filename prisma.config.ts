@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { defineConfig } from "prisma/config";
 
@@ -10,14 +11,35 @@ function toSqliteDatasourceUrl(dbPath: string) {
     return `file:/${resolved}`;
 }
 
-const DEFAULT_STATE_DB_PATH = path.join(
+const DEFAULT_DISCODEX_STATE_DB_PATH = path.join(
     process.cwd(),
     ".data",
     "codex-state.sqlite",
 );
-const stateDbPath = process.env["STATE_DB_PATH"] || DEFAULT_STATE_DB_PATH;
-const datasourceUrl =
-    process.env["DATABASE_URL"] || toSqliteDatasourceUrl(stateDbPath);
+const stateDbPath = process.env["DISCODEX_STATE_DB_PATH"] || DEFAULT_DISCODEX_STATE_DB_PATH;
+const resolvedStateDbPath = path.resolve(stateDbPath);
+const databaseUrl = process.env["DATABASE_URL"];
+
+function resolveSqliteFilePath(datasourceUrl: string): string | undefined {
+    if (!datasourceUrl) {
+        return undefined;
+    }
+    if (datasourceUrl.startsWith("file:")) {
+        const fileUrl = datasourceUrl.slice("file:".length);
+        return path.resolve(fileUrl.split("?")[0]);
+    }
+    if (!datasourceUrl.includes("://")) {
+        return path.resolve(datasourceUrl);
+    }
+    return undefined;
+}
+
+const datasourceUrl = databaseUrl || toSqliteDatasourceUrl(resolvedStateDbPath);
+const sqliteFilePath = resolveSqliteFilePath(datasourceUrl);
+
+if (sqliteFilePath) {
+    mkdirSync(path.dirname(sqliteFilePath), { recursive: true });
+}
 
 export default defineConfig({
     schema: "prisma/schema.prisma",

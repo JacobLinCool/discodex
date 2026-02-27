@@ -1,14 +1,16 @@
 import {
-    Codex,
+    type Codex,
     type Thread,
     type ThreadEvent,
     type Usage,
 } from "@openai/codex-sdk";
 import {
+    AttachmentBuilder,
     Client,
     GatewayIntentBits,
     Message,
     Partials,
+    PermissionFlagsBits,
     type AnyThreadChannel,
     type ChatInputCommandInteraction,
 } from "discord.js";
@@ -20,6 +22,10 @@ import {
     isSandboxMode,
     isWebSearchMode,
 } from "../codex-options.js";
+import {
+    createCodexProfileRuntime,
+    type CodexProfileRuntime,
+} from "../codex-home.js";
 import type { AppConfig } from "../config.js";
 import { createAppLogger } from "../logger.js";
 import {
@@ -39,11 +45,14 @@ import {
 } from "./attachments.js";
 import {
     assertAbsoluteDirectoryPath,
+    ensureDirectoryPath,
+    createThrottledStatusUpdater,
     createRunProgressState,
     formatError,
     getFailureReply,
     parseWorkspaceOverrideInput,
     renderRunProgressMessage,
+    renderRunProgressLogFile,
     renderThreadSettings,
     resolveThreadOptions,
     truncateForDiscord,
@@ -57,11 +66,22 @@ import {
 import { buildApplicationCommands } from "./commands.js";
 import { chunkText, createKeyedQueueRunner } from "./utils.js";
 
+export function resolveRunJobProfileId(
+    runtime: Pick<CodexProfileRuntime, "resolveProfileId">,
+    authorId: string,
+) {
+    return runtime.resolveProfileId(authorId);
+}
+
 export function startBot(config: AppConfig) {
+    const botWorkspaceRoot = ensureDirectoryPath(config.DISCODEX_BOT_WORKSPACE, "DISCODEX_BOT_WORKSPACE");
+    const botWorkspaceTempRoot = ensureDirectoryPath(path.join(botWorkspaceRoot, ".tmp"), "DISCODEX_BOT_WORKSPACE temp root");
+    const runtimeConfig: AppConfig = { ...config, DISCODEX_BOT_WORKSPACE: botWorkspaceRoot };
+
     const logger = createAppLogger({
-        level: config.LOG_LEVEL,
-        logDir: config.LOG_DIR,
-        serviceName: "discordex-bot",
+        level: runtimeConfig.LOG_LEVEL,
+        logDir: runtimeConfig.LOG_DIR,
+        serviceName: "discodex-bot",
     });
 
     const client = new Client({
@@ -73,12 +93,9 @@ export function startBot(config: AppConfig) {
         partials: [Partials.Channel],
     });
 
-    const stateStore = new BotStateStore(config.STATE_DB_PATH);
+    const stateStore = new BotStateStore(config.DISCODEX_STATE_DB_PATH);
     const queueByThread = createKeyedQueueRunner(logger);
-    const codex = new Codex({
-        codexPathOverride: config.CODEX_BIN,
-        env: config.CODEX_CLI_ENV,
-    });
+    const codexProfileRuntime = createCodexProfileRuntime(config);
     const unauthorizedNoticeCooldown = new Map<string, number>();
 
     async function getGuildPolicy(guildId: string): Promise<UserGroupPolicy> {
@@ -140,82 +157,6 @@ export function startBot(config: AppConfig) {
         }, config.DISCORD_UNAUTHORIZED_NOTICE_DELETE_MS);
     }
 
-    function createThrottledStatusUpdater(args: {
-        statusMessage: Message;
-        minIntervalMs: number;
-        runJobMessageId: string;
-    }) {
-        let queuedContent: string | null = null;
-        let timer: NodeJS.Timeout | null = null;
-        let inFlight: Promise<void> | null = null;
-        let lastContent = args.statusMessage.content;
-        let lastEditAt = Date.now();
-
-        async function flush() {
-            while (queuedContent !== null) {
-                const nextContent = queuedContent;
-                queuedContent = null;
-
-                if (!nextContent || nextContent === lastContent) {
-                    continue;
-                }
-
-                try {
-                    await args.statusMessage.edit(nextContent);
-                    lastContent = nextContent;
-                    lastEditAt = Date.now();
-                } catch (error) {
-                    logger.warn("Failed to edit progress status message", {
-                        runJobMessageId: args.runJobMessageId,
-                        statusMessageId: args.statusMessage.id,
-                        error: formatError(error),
-                    });
-                }
-            }
-        }
-
-        function schedule() {
-            if (timer || inFlight) return;
-            const waitMs = Math.max(
-                0,
-                args.minIntervalMs - (Date.now() - lastEditAt),
-            );
-
-            timer = setTimeout(() => {
-                timer = null;
-                inFlight = flush().finally(() => {
-                    inFlight = null;
-                    if (queuedContent !== null) {
-                        schedule();
-                    }
-                });
-            }, waitMs);
-        }
-
-        return {
-            update(content: string) {
-                queuedContent = content;
-                schedule();
-            },
-            async flushNow(content?: string) {
-                if (content) {
-                    queuedContent = content;
-                }
-
-                if (timer) {
-                    clearTimeout(timer);
-                    timer = null;
-                }
-
-                if (inFlight) {
-                    await inFlight;
-                }
-
-                await flush();
-            },
-        };
-    }
-
     async function resolveProjectFromThreadChannel(
         guildId: string,
         channel: AnyThreadChannel,
@@ -239,6 +180,7 @@ export function startBot(config: AppConfig) {
     }
 
     async function runCodexInProjectThread(args: {
+        codexClient: Codex;
         project: Project;
         projectThread: ProjectThread;
         prompt: string;
@@ -253,12 +195,12 @@ export function startBot(config: AppConfig) {
 
         let codexThread: Thread;
         if (args.projectThread.codexThreadId) {
-            codexThread = codex.resumeThread(
+            codexThread = args.codexClient.resumeThread(
                 args.projectThread.codexThreadId,
                 resolved.threadOptions,
             );
         } else {
-            codexThread = codex.startThread(resolved.threadOptions);
+            codexThread = args.codexClient.startThread(resolved.threadOptions);
         }
 
         const streamedTurn = await codexThread.runStreamed(args.prompt);
@@ -301,7 +243,7 @@ export function startBot(config: AppConfig) {
             Array.from(agentMessages.values())
                 .map((text) => text.trim())
                 .filter((text) => text.length > 0)
-                .join("\n\n") || "Discordex has no output";
+                .join("\n\n") || "Discodex has no output";
 
         return {
             finalResponse,
@@ -386,7 +328,7 @@ export function startBot(config: AppConfig) {
             const downloadedAttachments = await downloadMessageAttachments({
                 messageId: sourceMessage.id,
                 attachments,
-                tempRootDir: path.join(config.BOT_WORKSPACES, ".tmp"),
+                tempRootDir: botWorkspaceTempRoot,
                 logger,
             });
             cleanupDownloadedFiles = downloadedAttachments.cleanup;
@@ -406,6 +348,12 @@ export function startBot(config: AppConfig) {
                 "",
                 promptBody,
             ].join("\n");
+            const profileId = resolveRunJobProfileId(
+                codexProfileRuntime,
+                runJob.authorId,
+            );
+            const codexClient =
+                await codexProfileRuntime.getCodexClient(profileId);
 
             if (config.DISCORD_PROGRESS_UPDATES_ENABLED) {
                 const progressMessage = await threadChannel.send(
@@ -413,19 +361,22 @@ export function startBot(config: AppConfig) {
                         state: progressState,
                         status: "running",
                         updateIntervalMs:
-                            config.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                            runtimeConfig.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
                     }),
                 );
                 responseMessageIds.push(progressMessage.id);
                 progressUpdater = createThrottledStatusUpdater({
                     statusMessage: progressMessage,
-                    minIntervalMs: config.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                    minIntervalMs:
+                        runtimeConfig.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
                     runJobMessageId: messageId,
+                    logger,
                 });
             }
 
             await threadChannel.sendTyping();
             const result = await runCodexInProjectThread({
+                codexClient,
                 project: context.project,
                 projectThread: context.projectThread,
                 prompt: fullPrompt,
@@ -435,14 +386,14 @@ export function startBot(config: AppConfig) {
                     updateRunProgressState(
                         progressState,
                         event,
-                        config.DISCORD_PROGRESS_MAX_RECENT_EVENTS,
+                        runtimeConfig.DISCORD_PROGRESS_MAX_RECENT_EVENTS,
                     );
                     progressUpdater.update(
                         renderRunProgressMessage({
                             state: progressState,
                             status: "running",
                             updateIntervalMs:
-                                config.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                                runtimeConfig.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
                         }),
                     );
                 },
@@ -450,23 +401,43 @@ export function startBot(config: AppConfig) {
 
             progressState.usage = result.usage;
             if (progressUpdater) {
-                await progressUpdater.flushNow(
-                    renderRunProgressMessage({
-                        state: progressState,
-                        status: "completed",
-                        updateIntervalMs:
-                            config.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
-                    }),
+                const completedContent = renderRunProgressMessage({
+                    state: progressState,
+                    status: "completed",
+                    updateIntervalMs:
+                        runtimeConfig.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                });
+                await progressUpdater.flushNow(completedContent);
+                const logFile = new AttachmentBuilder(
+                    Buffer.from(
+                        renderRunProgressLogFile({
+                            state: progressState,
+                            status: "completed",
+                            runJobMessageId: messageId,
+                        }),
+                        "utf8",
+                    ),
+                    {
+                        name: `discodex-run-${messageId}.md`,
+                    },
                 );
+                await progressUpdater.statusMessage.edit({
+                    content: completedContent,
+                    attachments: [],
+                    files: [logFile],
+                });
             }
 
             const responseChunks = chunkText(
                 result.finalResponse,
-                config.REPLY_CHUNK_SIZE,
+                runtimeConfig.REPLY_CHUNK_SIZE,
             );
             for (let index = 0; index < responseChunks.length; index += 1) {
-                if (index > 0 && config.DISCORD_REPLY_SEND_INTERVAL_MS > 0) {
-                    await waitMs(config.DISCORD_REPLY_SEND_INTERVAL_MS);
+                if (
+                    index > 0 &&
+                    runtimeConfig.DISCORD_REPLY_SEND_INTERVAL_MS > 0
+                ) {
+                    await waitMs(runtimeConfig.DISCORD_REPLY_SEND_INTERVAL_MS);
                 }
 
                 const chunk = responseChunks[index];
@@ -483,14 +454,31 @@ export function startBot(config: AppConfig) {
             const reason = formatError(error);
             progressState.lastError = reason;
             if (progressUpdater) {
-                await progressUpdater.flushNow(
-                    renderRunProgressMessage({
-                        state: progressState,
-                        status: "failed",
-                        updateIntervalMs:
-                            config.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
-                    }),
+                const failedContent = renderRunProgressMessage({
+                    state: progressState,
+                    status: "failed",
+                    updateIntervalMs:
+                        runtimeConfig.DISCORD_PROGRESS_UPDATE_INTERVAL_MS,
+                });
+                await progressUpdater.flushNow(failedContent);
+                const logFile = new AttachmentBuilder(
+                    Buffer.from(
+                        renderRunProgressLogFile({
+                            state: progressState,
+                            status: "failed",
+                            runJobMessageId: messageId,
+                        }),
+                        "utf8",
+                    ),
+                    {
+                        name: `discodex-run-${messageId}.md`,
+                    },
                 );
+                await progressUpdater.statusMessage.edit({
+                    content: failedContent,
+                    attachments: [],
+                    files: [logFile],
+                });
             }
             logger.error("Failed to process run job", {
                 messageId,
@@ -528,8 +516,11 @@ export function startBot(config: AppConfig) {
     }
 
     const managerController = createManagerController({
-        codex,
-        config,
+        getCodexForProfile: (profileId) =>
+            codexProfileRuntime.getCodexClient(profileId),
+        getProfileIdForDiscordUser: (discordUserId) =>
+            codexProfileRuntime.resolveProfileId(discordUserId),
+        config: runtimeConfig,
         logger,
         stateStore,
         checkCapability,
@@ -578,7 +569,7 @@ export function startBot(config: AppConfig) {
         if (!resolved) {
             await interaction.reply({
                 content:
-                    "This thread is not under a managed Discordex project forum channel.",
+                    "This thread is not under a managed Discodex project forum channel.",
                 ephemeral: true,
             });
             return;
@@ -639,7 +630,11 @@ export function startBot(config: AppConfig) {
 
             await interaction.reply({
                 content: truncateForDiscord(
-                    renderThreadSettings(settings, resolved.project, config),
+                    renderThreadSettings(
+                        settings,
+                        resolved.project,
+                        runtimeConfig,
+                    ),
                 ),
                 ephemeral: true,
             });
@@ -763,7 +758,7 @@ export function startBot(config: AppConfig) {
                     `Thread settings updated.\n\n${renderThreadSettings(
                         settings,
                         resolved.project,
-                        config,
+                        runtimeConfig,
                     )}`,
                 ),
                 ephemeral: true,
@@ -775,7 +770,7 @@ export function startBot(config: AppConfig) {
             await stateStore.setProjectThreadStatus(channel.id, "paused");
             await interaction.reply({
                 content:
-                    "Thread paused. New messages will not trigger Discordex until `/thread resume`.",
+                    "Thread paused. New messages will not trigger Discodex until `/thread resume`.",
                 ephemeral: true,
             });
             return;
@@ -794,7 +789,7 @@ export function startBot(config: AppConfig) {
             await stateStore.setProjectThreadCodexThreadId(channel.id, null);
             await interaction.reply({
                 content:
-                    "Thread Discordex context reset. Next message starts a new Discordex thread.",
+                    "Thread Discodex context reset. Next message starts a new Discodex thread.",
                 ephemeral: true,
             });
             return;
@@ -870,7 +865,7 @@ export function startBot(config: AppConfig) {
 
         if (context.projectThread.status === "archived") {
             await message.reply(
-                "Thread is archived and cannot accept new Discordex runs.",
+                "Thread is archived and cannot accept new Discodex runs.",
             );
             return;
         }
@@ -897,7 +892,9 @@ export function startBot(config: AppConfig) {
     }
 
     async function recoverPendingJobs() {
-        await stateStore.recoverStaleProcessingJobs(config.PROCESSING_STALE_MS);
+        await stateStore.recoverStaleProcessingJobs(
+            runtimeConfig.PROCESSING_STALE_MS,
+        );
         await stateStore.expireManagerActions();
 
         const jobs = await stateStore.listRunJobsByStatuses(["pending"], {
@@ -1000,6 +997,22 @@ export function startBot(config: AppConfig) {
 
     client.once("clientReady", async () => {
         logger.info("Bot ready", { tag: client.user?.tag });
+
+        if (client.user) {
+            const invitePermissions =
+                PermissionFlagsBits.ViewChannel |
+                PermissionFlagsBits.SendMessages |
+                PermissionFlagsBits.SendMessagesInThreads |
+                PermissionFlagsBits.ReadMessageHistory |
+                PermissionFlagsBits.UseApplicationCommands |
+                PermissionFlagsBits.ManageChannels |
+                PermissionFlagsBits.ManageRoles |
+                PermissionFlagsBits.CreatePublicThreads |
+                PermissionFlagsBits.CreatePrivateThreads;
+            const inviteLink = `https://discord.com/oauth2/authorize?client_id=${client.user.id}&scope=bot%20applications.commands&permissions=${invitePermissions}`;
+            console.log(`Invite this bot with: ${inviteLink}`);
+        }
+
         await registerCommands();
         logger.info(
             "Loaded queue summary",
@@ -1008,7 +1021,7 @@ export function startBot(config: AppConfig) {
         await recoverPendingJobs();
     });
 
-    client.login(config.DISCORD_TOKEN).catch((error) => {
+    client.login(runtimeConfig.DISCORD_TOKEN).catch((error) => {
         logger.error("Discord login failed", { error: formatError(error) });
         process.exit(1);
     });

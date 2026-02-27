@@ -7,15 +7,15 @@ import { BotStateStore } from "../src/core/storage/state.js";
 loadEnv();
 
 const envSchema = z.object({
-    STATE_DB_PATH: z
+    DISCODEX_STATE_DB_PATH: z
         .string()
-        .default(path.join(process.cwd(), ".data", "discordex-state.sqlite")),
+        .default(path.join(process.cwd(), ".data", "discodex-state.sqlite")),
 });
 
 async function main() {
-    const { STATE_DB_PATH } = envSchema.parse(process.env);
+    const { DISCODEX_STATE_DB_PATH } = envSchema.parse(process.env);
 
-    const store = new BotStateStore(STATE_DB_PATH);
+    const store = new BotStateStore(DISCODEX_STATE_DB_PATH);
     try {
         const commands = buildApplicationCommands();
         if (commands.length === 0) {

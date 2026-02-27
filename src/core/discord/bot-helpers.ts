@@ -1,5 +1,6 @@
 import {
     type ApprovalMode,
+    type FileChangeItem,
     type ModelReasoningEffort,
     type SandboxMode,
     type ThreadEvent,
@@ -11,9 +12,11 @@ import {
 import {
     PermissionFlagsBits,
     type ChatInputCommandInteraction,
+    type Message,
 } from "discord.js";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
+import type { Logger } from "winston";
 import { z } from "zod";
 import {
     isApprovalMode,
@@ -65,6 +68,20 @@ export function assertAbsoluteDirectoryPath(workspacePath: string) {
     if (!stat.isDirectory()) {
         throw new Error(`workspace path is not a directory: ${workspacePath}`);
     }
+}
+
+export function ensureDirectoryPath(directoryPath: string, label: string) {
+    const resolvedPath = path.resolve(directoryPath);
+    if (!existsSync(resolvedPath)) {
+        mkdirSync(resolvedPath, { recursive: true });
+    }
+
+    const stat = statSync(resolvedPath);
+    if (!stat.isDirectory()) {
+        throw new Error(`${label} is not a directory: ${resolvedPath}`);
+    }
+
+    return resolvedPath;
 }
 
 export function asApprovalPolicy(
@@ -157,7 +174,19 @@ export type RunProgressState = {
         { type: ThreadItem["type"]; status: RunProgressStatus }
     >;
     recent: string[];
+    history: string[];
 };
+
+type ActiveProgressKind =
+    | "command_execution"
+    | "mcp_tool_call"
+    | "web_search"
+    | "file_change"
+    | "reasoning"
+    | "agent_message"
+    | "todo_list"
+    | "error"
+    | "other";
 
 function formatElapsed(ms: number) {
     const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -173,10 +202,129 @@ export function waitMs(ms: number) {
     });
 }
 
+export function createThrottledStatusUpdater(args: {
+    statusMessage: Message;
+    minIntervalMs: number;
+    runJobMessageId: string;
+    logger: Logger;
+}) {
+    let queuedContent: string | null = null;
+    let timer: NodeJS.Timeout | null = null;
+    let inFlight: Promise<void> | null = null;
+    let lastContent = args.statusMessage.content;
+    let lastEditAt = Date.now();
+
+    async function flush() {
+        while (queuedContent !== null) {
+            const nextContent = queuedContent;
+            queuedContent = null;
+
+            if (!nextContent || nextContent === lastContent) {
+                continue;
+            }
+
+            try {
+                await args.statusMessage.edit(nextContent);
+                lastContent = nextContent;
+                lastEditAt = Date.now();
+            } catch (error) {
+                args.logger.warn("Failed to edit progress status message", {
+                    runJobMessageId: args.runJobMessageId,
+                    statusMessageId: args.statusMessage.id,
+                    error: formatError(error),
+                });
+            }
+        }
+    }
+
+    function schedule() {
+        if (timer || inFlight) return;
+        const waitMs = Math.max(
+            0,
+            args.minIntervalMs - (Date.now() - lastEditAt),
+        );
+
+        timer = setTimeout(() => {
+            timer = null;
+            inFlight = flush().finally(() => {
+                inFlight = null;
+                if (queuedContent !== null) {
+                    schedule();
+                }
+            });
+        }, waitMs);
+    }
+
+    return {
+        statusMessage: args.statusMessage,
+        update(content: string) {
+            queuedContent = content;
+            schedule();
+        },
+        async flushNow(content?: string) {
+            if (content) {
+                queuedContent = content;
+            }
+
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+
+            if (inFlight) {
+                await inFlight;
+            }
+
+            await flush();
+        },
+    };
+}
+
 function compactLine(input: string, max = 120) {
     const normalized = input.replace(/\s+/g, " ").trim();
     if (normalized.length <= max) return normalized;
     return `${normalized.slice(0, max - 3)}...`;
+}
+
+function compactAbsolutePath(pathValue: string, keepSegments = 3) {
+    if (!pathValue.startsWith("/")) return pathValue;
+    const segments = pathValue.split("/").filter((segment) => segment.length > 0);
+    if (segments.length <= keepSegments) return pathValue;
+    return `/.../${segments.slice(-keepSegments).join("/")}`;
+}
+
+function compactPathLikeTokens(input: string) {
+    return input.replace(/\/[^\s"'`]+/g, (token) => compactAbsolutePath(token));
+}
+
+function unwrapShellCommand(command: string) {
+    const normalized = command.trim();
+    const shellWrapped = normalized.match(
+        /^\/bin\/(?:zsh|bash|sh)\s+-lc\s+(['"])([\s\S]*)\1$/,
+    );
+    if (shellWrapped?.[2]) {
+        return shellWrapped[2];
+    }
+    return normalized;
+}
+
+function summarizeCommandForProgress(command: string, max = 88) {
+    const unwrapped = unwrapShellCommand(command);
+    return compactLine(compactPathLikeTokens(unwrapped), max);
+}
+
+function summarizeFileChangesForProgress(changes: FileChangeItem["changes"]) {
+    if (changes.length === 0) {
+        return "no file paths";
+    }
+
+    const preview = changes.slice(0, 3).map((change) => {
+        const marker =
+            change.kind === "add" ? "+" : change.kind === "delete" ? "-" : "~";
+        return `${marker}${compactLine(change.path, 48)}`;
+    });
+    const extra = changes.length > 3 ? ` (+${changes.length - 3} more)` : "";
+    return `${preview.join(", ")}${extra}`;
 }
 
 function getItemProgressStatus(item: ThreadItem): RunProgressStatus {
@@ -206,15 +354,18 @@ function describeProgressItemEvent(
     switch (item.type) {
         case "command_execution":
             if (eventType === "item.started") {
-                return `command: ${compactLine(item.command, 90)}`;
+                return `cmd start: ${summarizeCommandForProgress(item.command)}`;
             }
-            return `command exit=${item.exit_code ?? "?"}: ${compactLine(item.command, 72)}`;
+            return `cmd done(${item.exit_code ?? "?"}): ${summarizeCommandForProgress(
+                item.command,
+                76,
+            )}`;
         case "mcp_tool_call":
             return `${eventType === "item.started" ? "tool start" : "tool done"}: ${item.server}/${item.tool}`;
         case "web_search":
             return `web search: ${compactLine(item.query, 90)}`;
         case "file_change":
-            return `file patch ${item.status}: ${item.changes.length} changes`;
+            return `files ${item.status}: ${summarizeFileChangesForProgress(item.changes)}`;
         case "reasoning":
             return eventType === "item.completed"
                 ? `reasoning: ${compactLine(item.text, 90)}`
@@ -234,6 +385,7 @@ function pushRecentProgressLine(
     maxRecentLines: number,
 ) {
     if (!line) return;
+    state.history.push(line);
     state.recent.push(line);
     while (state.recent.length > maxRecentLines) {
         state.recent.shift();
@@ -340,59 +492,206 @@ function summarizeInProgressItems(state: RunProgressState) {
         .join(", ");
 }
 
+function buildRollingDetailLines(state: RunProgressState, maxLines: number) {
+    if (state.recent.length === 0) return [];
+    return state.recent
+        .slice(-maxLines)
+        .map((line) => `- ${compactLine(line, 118)}`);
+}
+
+function summarizeActiveKinds(state: RunProgressState) {
+    const counts = new Map<ActiveProgressKind, number>();
+    for (const item of state.itemStates.values()) {
+        if (item.status !== "in_progress") continue;
+
+        const kind: ActiveProgressKind =
+            item.type === "command_execution" ||
+            item.type === "mcp_tool_call" ||
+            item.type === "web_search" ||
+            item.type === "file_change" ||
+            item.type === "reasoning" ||
+            item.type === "agent_message" ||
+            item.type === "todo_list" ||
+            item.type === "error"
+                ? item.type
+                : "other";
+
+        counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+
+    return counts;
+}
+
+function summarizeFriendlyActivity(state: RunProgressState) {
+    const active = summarizeActiveKinds(state);
+    if (active.size === 0) {
+        if (state.itemsCompleted === 0) {
+            return "starting";
+        }
+        return "finalizing response";
+    }
+
+    if ((active.get("command_execution") ?? 0) > 0) {
+        return "running project commands";
+    }
+    if ((active.get("web_search") ?? 0) > 0) {
+        return "searching context";
+    }
+    if ((active.get("mcp_tool_call") ?? 0) > 0) {
+        return "calling tools";
+    }
+    if ((active.get("reasoning") ?? 0) > 0) {
+        return "analyzing";
+    }
+    if ((active.get("file_change") ?? 0) > 0) {
+        return "updating files";
+    }
+    if ((active.get("agent_message") ?? 0) > 0) {
+        return "writing response";
+    }
+    if ((active.get("todo_list") ?? 0) > 0) {
+        return "organizing tasks";
+    }
+    if ((active.get("error") ?? 0) > 0) {
+        return "handling an issue";
+    }
+    return "processing";
+}
+
 export function renderRunProgressMessage(args: {
     state: RunProgressState;
     status: "running" | "completed" | "failed";
     updateIntervalMs: number;
+    verbose?: boolean;
 }) {
     const { state } = args;
     const elapsed = formatElapsed(Date.now() - state.startedAtMs);
-    const header =
-        args.status === "running"
-            ? "Discordex is running..."
-            : args.status === "completed"
-              ? "Discordex run completed."
-              : "Discordex run failed.";
+    if (args.verbose === true) {
+        const header =
+            args.status === "running"
+                ? "Discodex is running..."
+                : args.status === "completed"
+                  ? "Discodex run completed."
+                  : "Discodex run failed.";
 
-    const lines: string[] = [
-        header,
-        `elapsed: ${elapsed}`,
-        `events: ${state.eventCount} | items started: ${state.itemsStarted} | completed: ${state.itemsCompleted} | failed: ${state.itemsFailed}`,
-        `in progress: ${summarizeInProgressItems(state)}`,
-    ];
+        const lines: string[] = [
+            header,
+            `elapsed: ${elapsed}`,
+            `events: ${state.eventCount} | items started: ${state.itemsStarted} | completed: ${state.itemsCompleted} | failed: ${state.itemsFailed}`,
+            `in progress: ${summarizeInProgressItems(state)}`,
+        ];
 
-    if (state.threadId) {
-        lines.push(`discordex thread: ${state.threadId}`);
-    }
-
-    if (state.usage) {
-        lines.push(
-            `usage: in=${state.usage.input_tokens}, cached=${state.usage.cached_input_tokens}, out=${state.usage.output_tokens}`,
-        );
-    }
-
-    if (state.lastError && args.status === "failed") {
-        lines.push(`error: ${compactLine(state.lastError, 240)}`);
-    }
-
-    if (state.recent.length > 0) {
-        lines.push("", "recent events:");
-        for (const line of state.recent) {
-            lines.push(`- ${line}`);
+        if (state.threadId) {
+            lines.push(`discodex thread: ${state.threadId}`);
         }
+
+        if (state.usage) {
+            lines.push(
+                `usage: in=${state.usage.input_tokens}, cached=${state.usage.cached_input_tokens}, out=${state.usage.output_tokens}`,
+            );
+        }
+
+        if (state.lastError && args.status === "failed") {
+            lines.push(`error: ${compactLine(state.lastError, 240)}`);
+        }
+
+        if (state.recent.length > 0) {
+            lines.push("", "recent events:");
+            for (const line of state.recent) {
+                lines.push(`- ${line}`);
+            }
+        }
+
+        if (args.status === "running") {
+            lines.push(
+                "",
+                `_updates are throttled to one edit per ${Math.max(
+                    1,
+                    Math.round(args.updateIntervalMs / 1000),
+                )}s_`,
+            );
+        }
+
+        return truncateForDiscord(lines.join("\n"), 1800);
     }
 
+    const lines: string[] = [];
     if (args.status === "running") {
+        const rollingDetails = buildRollingDetailLines(state, 5);
+        lines.push(
+            "Discodex is working...",
+            `elapsed: ${elapsed}`,
+            `activity: ${summarizeFriendlyActivity(state)}`,
+            `progress: ${state.itemsCompleted} completed, ${state.itemsFailed} failed`,
+        );
+        if (rollingDetails.length > 0) {
+            lines.push("", "recent activity (last 5):", ...rollingDetails);
+        }
         lines.push(
             "",
-            `_updates are throttled to one edit per ${Math.max(
-                1,
-                Math.round(args.updateIntervalMs / 1000),
-            )}s_`,
+            `_updates every ~${Math.max(1, Math.round(args.updateIntervalMs / 1000))}s_`,
+        );
+    } else if (args.status === "completed") {
+        lines.push(
+            "Discodex completed.",
+            `elapsed: ${elapsed}`,
+            `steps: ${state.itemsCompleted} completed`,
+            "full activity log: attached file",
+        );
+        if (state.itemsFailed > 0) {
+            lines.push(`warnings: ${state.itemsFailed} step(s) failed`);
+        }
+    } else {
+        lines.push(
+            "Discodex failed.",
+            `elapsed: ${elapsed}`,
+            `error: ${compactLine(state.lastError ?? "unknown error", 240)}`,
+            "full activity log: attached file",
         );
     }
 
     return truncateForDiscord(lines.join("\n"), 1800);
+}
+
+export function renderRunProgressLogFile(args: {
+    state: RunProgressState;
+    status: "completed" | "failed";
+    runJobMessageId: string;
+}) {
+    const elapsed = formatElapsed(Date.now() - args.state.startedAtMs);
+    const lines: string[] = [
+        "# Discodex Run Log",
+        "",
+        `- run job message id: ${args.runJobMessageId}`,
+        `- status: ${args.status}`,
+        `- elapsed: ${elapsed}`,
+        `- events: ${args.state.eventCount}`,
+        `- items started: ${args.state.itemsStarted}`,
+        `- items completed: ${args.state.itemsCompleted}`,
+        `- items failed: ${args.state.itemsFailed}`,
+    ];
+
+    if (args.state.usage) {
+        lines.push(
+            `- usage: in=${args.state.usage.input_tokens}, cached=${args.state.usage.cached_input_tokens}, out=${args.state.usage.output_tokens}`,
+        );
+    }
+
+    if (args.state.lastError) {
+        lines.push(`- error: ${args.state.lastError}`);
+    }
+
+    lines.push("", "## Activity Log");
+
+    if (args.state.history.length === 0) {
+        lines.push("(no activity events captured)");
+    } else {
+        for (const line of args.state.history) {
+            lines.push(`- ${line}`);
+        }
+    }
+
+    return lines.join("\n");
 }
 
 export function buildManagerPrompt(args: {
@@ -415,7 +714,7 @@ export function buildManagerPrompt(args: {
                   .join("\n");
 
     return [
-        "You are the Discordex manager controller for a Discord guild.",
+        "You are the Discodex manager controller for a Discord guild.",
         "Return ONLY JSON that matches the provided schema.",
         "If user intent is unclear, set kind='reply' and fill clarification_question.",
         "Use kind='propose_actions' only when input is actionable.",
@@ -436,7 +735,7 @@ export function buildManagerPrompt(args: {
 }
 
 export function getFailureReply(error: string) {
-    return `Discordex failed to process this thread message:\n\`\`\`\n${error}\n\`\`\``;
+    return `Discodex failed to process this thread message:\n\`\`\`\n${error}\n\`\`\``;
 }
 
 export function formatRoleMention(roleId: string) {
@@ -455,6 +754,7 @@ export function createRunProgressState(): RunProgressState {
         lastError: null,
         itemStates: new Map(),
         recent: [],
+        history: [],
     };
 }
 

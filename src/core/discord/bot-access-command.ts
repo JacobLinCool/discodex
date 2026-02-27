@@ -48,7 +48,7 @@ export function createAccessCommandHandler(deps: {
         );
         if (!isAdmin) {
             await interaction.reply({
-                content: "Only discordex admins can manage access policy.",
+                content: "Only discodex admins can manage access policy.",
                 ephemeral: true,
             });
             return;

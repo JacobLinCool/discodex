@@ -26,7 +26,7 @@ function applyMigrations(dbPath: string) {
 }
 
 async function withStore(fn: (store: BotStateStore) => Promise<void>) {
-    const root = mkdtempSync(path.join(tmpdir(), "discordex-test-"));
+    const root = mkdtempSync(path.join(tmpdir(), "discodex-test-"));
     const dbPath = path.join(root, "state.sqlite");
     applyMigrations(dbPath);
     const store = new BotStateStore(dbPath);

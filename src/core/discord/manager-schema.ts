@@ -17,6 +17,42 @@ const projectDefaultsSchema = z
     })
     .strict();
 
+const MANAGER_ACTION_TYPE_VALUES = [
+    "create_project",
+    "rename_project",
+    "archive_project",
+    "restore_project",
+    "list_projects",
+    "set_project_defaults",
+    "show_status",
+] as const;
+
+const MANAGER_PLAN_REQUIRED_KEYS = [
+    "kind",
+    "reply",
+    "actions",
+    "requires_confirmation",
+    "clarification_question",
+] as const;
+
+const MANAGER_ACTION_REQUIRED_KEYS = [
+    "type",
+    "channel_id",
+    "project_name",
+    "workspace_path",
+    "new_name",
+    "defaults",
+] as const;
+
+const MANAGER_DEFAULTS_REQUIRED_KEYS = [
+    "model",
+    "reasoning_effort",
+    "approval_policy",
+    "sandbox_mode",
+    "web_search_mode",
+    "network_access_enabled",
+] as const;
+
 const managerActionSchema = z.discriminatedUnion("type", [
     z
         .object({
@@ -83,128 +119,162 @@ export type ManagerPlan = z.infer<typeof managerPlanSchema>;
 export const managerOutputSchema = {
     type: "object",
     additionalProperties: false,
-    required: ["kind", "actions", "requires_confirmation"],
+    required: [...MANAGER_PLAN_REQUIRED_KEYS],
     properties: {
         kind: {
             type: "string",
             enum: ["reply", "propose_actions"],
         },
         reply: {
-            type: "string",
+            type: ["string", "null"],
         },
         actions: {
             type: "array",
             items: {
-                oneOf: [
-                    {
-                        type: "object",
-                        additionalProperties: false,
-                        required: ["type", "project_name", "workspace_path"],
-                        properties: {
-                            type: { type: "string", const: "create_project" },
-                            project_name: { type: "string" },
-                            workspace_path: { type: "string" },
-                        },
+                type: "object",
+                additionalProperties: false,
+                required: [...MANAGER_ACTION_REQUIRED_KEYS],
+                properties: {
+                    type: {
+                        type: "string",
+                        enum: [...MANAGER_ACTION_TYPE_VALUES],
                     },
-                    {
-                        type: "object",
+                    channel_id: { type: ["string", "null"] },
+                    project_name: { type: ["string", "null"] },
+                    workspace_path: { type: ["string", "null"] },
+                    new_name: { type: ["string", "null"] },
+                    defaults: {
+                        type: ["object", "null"],
                         additionalProperties: false,
-                        required: ["type", "new_name"],
+                        required: [...MANAGER_DEFAULTS_REQUIRED_KEYS],
                         properties: {
-                            type: { type: "string", const: "rename_project" },
-                            channel_id: { type: "string" },
-                            project_name: { type: "string" },
-                            new_name: { type: "string" },
-                        },
-                    },
-                    {
-                        type: "object",
-                        additionalProperties: false,
-                        required: ["type"],
-                        properties: {
-                            type: { type: "string", const: "archive_project" },
-                            channel_id: { type: "string" },
-                            project_name: { type: "string" },
-                        },
-                    },
-                    {
-                        type: "object",
-                        additionalProperties: false,
-                        required: ["type"],
-                        properties: {
-                            type: { type: "string", const: "restore_project" },
-                            channel_id: { type: "string" },
-                            project_name: { type: "string" },
-                        },
-                    },
-                    {
-                        type: "object",
-                        additionalProperties: false,
-                        required: ["type"],
-                        properties: {
-                            type: { type: "string", const: "list_projects" },
-                        },
-                    },
-                    {
-                        type: "object",
-                        additionalProperties: false,
-                        required: ["type", "defaults"],
-                        properties: {
-                            type: {
-                                type: "string",
-                                const: "set_project_defaults",
+                            model: { type: ["string", "null"] },
+                            reasoning_effort: {
+                                type: ["string", "null"],
+                                enum: [...REASONING_EFFORT_VALUES],
                             },
-                            channel_id: { type: "string" },
-                            project_name: { type: "string" },
-                            defaults: {
-                                type: "object",
-                                additionalProperties: false,
-                                properties: {
-                                    model: { type: "string" },
-                                    reasoning_effort: {
-                                        type: "string",
-                                        enum: [...REASONING_EFFORT_VALUES],
-                                    },
-                                    approval_policy: {
-                                        type: "string",
-                                        enum: [...APPROVAL_POLICY_VALUES],
-                                    },
-                                    sandbox_mode: {
-                                        type: "string",
-                                        enum: [...SANDBOX_MODE_VALUES],
-                                    },
-                                    web_search_mode: {
-                                        type: "string",
-                                        enum: [...WEB_SEARCH_MODE_VALUES],
-                                    },
-                                    network_access_enabled: { type: "boolean" },
-                                },
+                            approval_policy: {
+                                type: ["string", "null"],
+                                enum: [...APPROVAL_POLICY_VALUES],
+                            },
+                            sandbox_mode: {
+                                type: ["string", "null"],
+                                enum: [...SANDBOX_MODE_VALUES],
+                            },
+                            web_search_mode: {
+                                type: ["string", "null"],
+                                enum: [...WEB_SEARCH_MODE_VALUES],
+                            },
+                            network_access_enabled: {
+                                type: ["boolean", "null"],
                             },
                         },
                     },
-                    {
-                        type: "object",
-                        additionalProperties: false,
-                        required: ["type"],
-                        properties: {
-                            type: { type: "string", const: "show_status" },
-                        },
-                    },
-                ],
+                },
             },
         },
         requires_confirmation: {
             type: "boolean",
         },
         clarification_question: {
-            type: "string",
+            type: ["string", "null"],
         },
     },
 } as const;
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return undefined;
+    }
+    return value as Record<string, unknown>;
+}
+
+function copyNonNullField(
+    target: Record<string, unknown>,
+    source: Record<string, unknown>,
+    key: string,
+) {
+    const value = source[key];
+    if (value !== null && value !== undefined) {
+        target[key] = value;
+    }
+}
+
+function sanitizeDefaults(value: unknown): unknown {
+    const defaults = asRecord(value);
+    if (!defaults) return value;
+
+    const normalized: Record<string, unknown> = {};
+    copyNonNullField(normalized, defaults, "model");
+    copyNonNullField(normalized, defaults, "reasoning_effort");
+    copyNonNullField(normalized, defaults, "approval_policy");
+    copyNonNullField(normalized, defaults, "sandbox_mode");
+    copyNonNullField(normalized, defaults, "web_search_mode");
+    copyNonNullField(normalized, defaults, "network_access_enabled");
+    return normalized;
+}
+
+function sanitizeAction(value: unknown): unknown {
+    const action = asRecord(value);
+    if (!action) return value;
+
+    const actionType = action.type;
+    if (typeof actionType !== "string") return value;
+
+    const normalized: Record<string, unknown> = { type: actionType };
+
+    switch (actionType) {
+        case "create_project":
+            copyNonNullField(normalized, action, "project_name");
+            copyNonNullField(normalized, action, "workspace_path");
+            return normalized;
+        case "rename_project":
+            copyNonNullField(normalized, action, "channel_id");
+            copyNonNullField(normalized, action, "project_name");
+            copyNonNullField(normalized, action, "new_name");
+            return normalized;
+        case "archive_project":
+        case "restore_project":
+            copyNonNullField(normalized, action, "channel_id");
+            copyNonNullField(normalized, action, "project_name");
+            return normalized;
+        case "set_project_defaults":
+            copyNonNullField(normalized, action, "channel_id");
+            copyNonNullField(normalized, action, "project_name");
+            if (action.defaults !== null && action.defaults !== undefined) {
+                normalized.defaults = sanitizeDefaults(action.defaults);
+            }
+            return normalized;
+        case "list_projects":
+        case "show_status":
+            return normalized;
+        default:
+            return value;
+    }
+}
+
+function sanitizeManagerPlanInput(value: unknown): unknown {
+    const plan = asRecord(value);
+    if (!plan) return value;
+
+    const normalized: Record<string, unknown> = { ...plan };
+    if (normalized.reply === null) {
+        delete normalized.reply;
+    }
+    if (normalized.clarification_question === null) {
+        delete normalized.clarification_question;
+    }
+    if (Array.isArray(normalized.actions)) {
+        normalized.actions = normalized.actions.map((action) =>
+            sanitizeAction(action),
+        );
+    }
+    return normalized;
+}
+
 export function parseManagerPlan(raw: string): ManagerPlan {
     const parsed = JSON.parse(raw) as unknown;
-    return managerPlanSchema.parse(parsed);
+    return managerPlanSchema.parse(sanitizeManagerPlanInput(parsed));
 }
 
 export function isMutatingAction(action: ManagerAction): boolean {

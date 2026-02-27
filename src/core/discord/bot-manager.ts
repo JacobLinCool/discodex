@@ -1,4 +1,4 @@
-import { Codex, type Thread, type ThreadOptions } from "@openai/codex-sdk";
+import type { Thread, ThreadOptions } from "@openai/codex-sdk";
 import {
     ActionRowBuilder,
     ButtonBuilder,
@@ -22,6 +22,7 @@ import {
     isWebSearchMode,
 } from "../codex-options.js";
 import type { AppConfig } from "../config.js";
+import type { CodexProfileId } from "../codex-home.js";
 import {
     BotStateStore,
     type GuildInstallation,
@@ -67,13 +68,31 @@ export type CapabilityCheckArgs = {
 };
 
 export type ManagerControllerDeps = {
-    codex: Codex;
+    getCodexForProfile: (profileId: CodexProfileId) => Promise<{
+        startThread: (
+            options?: ThreadOptions,
+        ) => Thread;
+        resumeThread: (
+            id: string,
+            options?: ThreadOptions,
+        ) => Thread;
+    }>;
+    getProfileIdForDiscordUser: (
+        discordUserId?: string,
+    ) => CodexProfileId;
     config: AppConfig;
     logger: Logger;
     stateStore: BotStateStore;
     checkCapability: (args: CapabilityCheckArgs) => Promise<AccessDecision>;
     getGuildPolicy: (guildId: string) => Promise<UserGroupPolicy>;
 };
+
+export function resolveManagerAuthorProfileId(
+    resolver: Pick<ManagerControllerDeps, "getProfileIdForDiscordUser">,
+    authorId: string,
+) {
+    return resolver.getProfileIdForDiscordUser(authorId);
+}
 
 export function createManagerController(deps: ManagerControllerDeps) {
     async function ensureRoleByName(guild: Guild, roleName: string) {
@@ -85,7 +104,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
 
         const created = await guild.roles.create({
             name: roleName,
-            reason: "Discordex role bootstrap",
+            reason: "Discodex role bootstrap",
         });
         return created.id;
     }
@@ -109,7 +128,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
                 if (!adminRole) {
                     adminRoleId = await ensureRoleByName(
                         guild,
-                        deps.config.DISCORDEX_ADMIN_ROLE_NAME,
+                        deps.config.DISCODEX_ADMIN_ROLE_NAME,
                     );
                 }
 
@@ -119,7 +138,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
                 if (!userRole) {
                     userRoleId = await ensureRoleByName(
                         guild,
-                        deps.config.DISCORDEX_USER_ROLE_NAME,
+                        deps.config.DISCODEX_USER_ROLE_NAME,
                     );
                 }
 
@@ -145,24 +164,24 @@ export function createManagerController(deps: ManagerControllerDeps) {
 
         const adminRoleId = await ensureRoleByName(
             guild,
-            deps.config.DISCORDEX_ADMIN_ROLE_NAME,
+            deps.config.DISCODEX_ADMIN_ROLE_NAME,
         );
         const userRoleId = await ensureRoleByName(
             guild,
-            deps.config.DISCORDEX_USER_ROLE_NAME,
+            deps.config.DISCODEX_USER_ROLE_NAME,
         );
 
         const category = await guild.channels.create({
-            name: deps.config.DISCORDEX_CATEGORY_NAME,
+            name: deps.config.DISCODEX_CATEGORY_NAME,
             type: ChannelType.GuildCategory,
-            reason: "Discordex init category",
+            reason: "Discodex init category",
         });
 
         const managerChannel = await guild.channels.create({
-            name: deps.config.DISCORDEX_MANAGER_CHANNEL_NAME,
+            name: deps.config.DISCODEX_MANAGER_CHANNEL_NAME,
             type: ChannelType.GuildText,
             parent: category.id,
-            reason: "Discordex init manager channel",
+            reason: "Discodex init manager channel",
         });
 
         const installation = await deps.stateStore.upsertGuildInstallation({
@@ -181,7 +200,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
 
         await managerChannel.send(
             [
-                "Discordex manager initialized.",
+                "Discodex manager initialized.",
                 `- admin role: ${formatRoleMention(adminRoleId)}`,
                 `- user role: ${formatRoleMention(userRoleId)}`,
                 "",
@@ -206,6 +225,11 @@ export function createManagerController(deps: ManagerControllerDeps) {
         message: import("discord.js").Message<true>,
         installation: GuildInstallation,
     ) {
+        const profileId = resolveManagerAuthorProfileId(
+            deps,
+            message.author.id,
+        );
+        const codex = await deps.getCodexForProfile(profileId);
         const member = message.member;
         const isAdmin = isBotAdminPrincipal(
             member,
@@ -220,7 +244,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
         );
 
         const threadOptions: ThreadOptions = {
-            workingDirectory: deps.config.BOT_WORKSPACES,
+            workingDirectory: deps.config.DISCODEX_BOT_WORKSPACE,
             skipGitRepoCheck: true,
             model: deps.config.DEFAULT_MODEL,
             modelReasoningEffort: asReasoningEffort(
@@ -236,12 +260,12 @@ export function createManagerController(deps: ManagerControllerDeps) {
 
         let managerThread: Thread;
         if (installation.managerCodexThreadId) {
-            managerThread = deps.codex.resumeThread(
+            managerThread = codex.resumeThread(
                 installation.managerCodexThreadId,
                 threadOptions,
             );
         } else {
-            managerThread = deps.codex.startThread(threadOptions);
+            managerThread = codex.startThread(threadOptions);
         }
 
         const prompt = buildManagerPrompt({
@@ -470,7 +494,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
                         name: channelName,
                         type: ChannelType.GuildForum,
                         parent: args.installation.categoryId,
-                        reason: `Discordex manager action ${args.record.id}`,
+                        reason: `Discodex manager action ${args.record.id}`,
                     });
 
                     if (created.type !== ChannelType.GuildForum) {
@@ -491,7 +515,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
                     await created.threads.create({
                         name: "Welcome",
                         message: {
-                            content: `Project initialized: **${project.name}**\nCreate a post to start a stateful Discordex thread.`,
+                            content: `Project initialized: **${project.name}**\nCreate a post to start a stateful Discodex thread.`,
                         },
                     });
 
@@ -515,7 +539,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
                     const nextSlug = slugifyProjectName(action.new_name);
                     await channel.setName(
                         nextSlug,
-                        `Discordex manager action ${args.record.id}`,
+                        `Discodex manager action ${args.record.id}`,
                     );
                     await deps.stateStore.renameProject(
                         project.id,
@@ -872,7 +896,7 @@ export function createManagerController(deps: ManagerControllerDeps) {
 
         await interaction.editReply(
             [
-                "Discordex initialization complete.",
+                "Discodex initialization complete.",
                 `- category: <#${installation.categoryId}>`,
                 `- manager channel: <#${installation.managerChannelId}>`,
                 `- admin role: ${formatRoleMention(installation.adminRoleId)}`,

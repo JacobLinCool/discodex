@@ -1,14 +1,14 @@
-# discordex
+# discodex
 
-Discordex Discord bot for guild servers with project channels and stateful threads.
+Discodex Discord bot for guild servers with project channels and stateful threads.
 
 ## Core model
 
 - One guild installation (`/init`) creates:
-  - a category (default: `discordex-projects`)
-  - a manager text channel (default: `discordex-manager`)
+  - a category (default: `discodex-projects`)
+  - a manager text channel (default: `discodex-manager`)
 - Each project is a forum channel under that category.
-- Each forum post/thread is a persistent Discordex conversation.
+- Each forum post/thread is a persistent Discodex conversation.
 - Thread runtime parameters are stored in SQLite per Discord thread.
 
 ## Slash commands
@@ -34,13 +34,13 @@ Discordex Discord bot for guild servers with project channels and stateful threa
 - Admin is determined by:
   - guild owner
   - Discord `Administrator` / `ManageGuild`
-  - mapped `discordex-admin` role
-- User capabilities are guild-wide policy toggles for the mapped `discordex-user` role.
+  - mapped `discodex-admin` role
+- User capabilities are guild-wide policy toggles for the mapped `discodex-user` role.
 - Default user policy after `/init`:
   - `thread_chat = on`
   - `thread_settings_view = on`
   - all others `off`
-- If user lacks bot permission for `thread_chat`, bot does not enqueue Discordex run and sends a short warning message that auto-deletes.
+- If user lacks bot permission for `thread_chat`, bot does not enqueue Discodex run and sends a short warning message that auto-deletes.
 
 ## Manager channel behavior
 
@@ -50,7 +50,7 @@ In manager channel, admins can use natural language requests such as:
 - `list projects`
 - `archive project api`
 
-Manager responses are generated via Discordex structured output schema.
+Manager responses are generated via Discodex structured output schema.
 Mutating actions are proposed first, then executed only after confirm button click.
 
 ## Environment variables
@@ -65,23 +65,27 @@ Common runtime:
 
 - `CODEX_BIN`
 - `CODEX_ENV_PASSTHROUGH` (optional comma-separated whitelist additions)
-- `BOT_WORKSPACES`
-- `STATE_DB_PATH`
+- `DISCODEX_BOT_WORKSPACE`
+- `DISCODEX_STATE_DB_PATH`
 - `LOG_LEVEL`
 - `LOG_DIR`
 - `DISCORD_PROGRESS_UPDATES_ENABLED`
 - `DISCORD_PROGRESS_UPDATE_INTERVAL_MS`
 - `DISCORD_PROGRESS_MAX_RECENT_EVENTS`
 - `DISCORD_REPLY_SEND_INTERVAL_MS`
-- `DISCORDEX_CATEGORY_NAME`
-- `DISCORDEX_MANAGER_CHANNEL_NAME`
-- `DISCORDEX_ADMIN_ROLE_NAME`
-- `DISCORDEX_USER_ROLE_NAME`
+- `DISCODEX_CATEGORY_NAME`
+- `DISCODEX_MANAGER_CHANNEL_NAME`
+- `DISCODEX_ADMIN_ROLE_NAME`
+- `DISCODEX_USER_ROLE_NAME`
+- `DISCODEX_MULTI_USER_ENABLED`
+- `DISCODEX_USE_SYSTEM_CODEX_HOME`
+- `DISCODEX_CODEX_HOME_ROOT`
+- `DISCODEX_CODEX_HOME_SHARED` (JSON array string)
 - `MANAGER_ACTION_EXPIRES_MS`
 - `DISCORD_UNAUTHORIZED_NOTICE_DELETE_MS`
 - `DISCORD_UNAUTHORIZED_NOTICE_COOLDOWN_MS`
 
-Optional default Discordex runtime values:
+Optional default Discodex runtime values:
 
 - `DEFAULT_MODEL`
 - `DEFAULT_REASONING_EFFORT`
@@ -89,6 +93,29 @@ Optional default Discordex runtime values:
 - `DEFAULT_SANDBOX_MODE`
 - `DEFAULT_WEB_SEARCH_MODE`
 - `DEFAULT_NETWORK_ACCESS_ENABLED`
+
+## Codex Home Profiles
+
+- Default mode (`DISCODEX_MULTI_USER_ENABLED=false`) always uses the `default` profile.
+- Multi-user mode (`DISCODEX_MULTI_USER_ENABLED=true`) maps profile id to Discord user id.
+- Profile homes:
+  - `default`: `<DISCODEX_CODEX_HOME_ROOT>/default`
+  - `user`: `<DISCODEX_CODEX_HOME_ROOT>/user/<discord-user-id>`
+
+System mode matrix:
+
+- `DISCODEX_USE_SYSTEM_CODEX_HOME=true` and multi-user disabled:
+  - Discodex does not pass `CODEX_HOME` to SDK and uses system default Codex home.
+- `DISCODEX_USE_SYSTEM_CODEX_HOME=true` and multi-user enabled:
+  - Discodex still uses profile homes above, and shared entries symlink to system base (`$CODEX_HOME` or `~/.codex`).
+
+Shared/auth rules:
+
+- Every entry in `DISCODEX_CODEX_HOME_SHARED` is symlinked from profile home to base home.
+- Existing conflicting files/directories/symlinks are force-replaced.
+- `default/auth.json` is symlinked to `base/auth.json`.
+- `user/<id>/auth.json` must be a local file; if an old symlink is found, Discodex copies target content and converts it to a local file.
+- If user auth file does not exist, Discodex does not create a placeholder file.
 
 ## Development
 
@@ -114,7 +141,7 @@ This project uses Prisma 7 driver adapters:
 
 - Schema datasource URL is configured in `prisma.config.ts`
 - Runtime client uses `@prisma/adapter-better-sqlite3`
-- SQLite file path defaults to `STATE_DB_PATH` from `.env` (or can be overridden by `DATABASE_URL`)
+- SQLite file path defaults to `DISCODEX_STATE_DB_PATH` from `.env` (or can be overridden by `DATABASE_URL`)
 
 Codex CLI env is whitelist-based. The bot passes a safe env map via `CodexOptions.env` and does not allow SDK default full `process.env` inheritance.
 
@@ -127,4 +154,4 @@ pnpm run db:inspect
 ## Notes
 
 - Workspace paths for project creation must be absolute existing directories.
-- Project threads show Discordex intermediate progress in a single throttled status message to avoid Discord rate-limit pressure.
+- Project threads show Discodex intermediate progress in a single throttled status message to avoid Discord rate-limit pressure.

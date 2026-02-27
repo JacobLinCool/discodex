@@ -19,12 +19,12 @@ export function buildApplicationCommands() {
     const initCommand = new SlashCommandBuilder()
         .setName("init")
         .setDescription(
-            "Initialize Discordex collection/category and manager channel",
+            "Initialize Discodex collection/category and manager channel",
         );
 
     const threadCommand = new SlashCommandBuilder()
         .setName("thread")
-        .setDescription("Manage the active Discordex project thread")
+        .setDescription("Manage the active Discodex project thread")
         .addSubcommandGroup((group) =>
             group
                 .setName("settings")
@@ -41,7 +41,7 @@ export function buildApplicationCommands() {
                         .addStringOption((option) =>
                             option
                                 .setName("model")
-                                .setDescription("Discordex model")
+                                .setDescription("Discodex model")
                                 .setRequired(false),
                         )
                         .addStringOption((option) =>
@@ -59,7 +59,7 @@ export function buildApplicationCommands() {
                         .addStringOption((option) =>
                             option
                                 .setName("approval_policy")
-                                .setDescription("Discordex approval policy")
+                                .setDescription("Discodex approval policy")
                                 .setRequired(false)
                                 .addChoices(
                                     ...APPROVAL_POLICY_VALUES.map((value) => ({
@@ -71,7 +71,7 @@ export function buildApplicationCommands() {
                         .addStringOption((option) =>
                             option
                                 .setName("sandbox_mode")
-                                .setDescription("Discordex sandbox mode")
+                                .setDescription("Discodex sandbox mode")
                                 .setRequired(false)
                                 .addChoices(
                                     ...SANDBOX_MODE_VALUES.map((value) => ({
@@ -83,7 +83,7 @@ export function buildApplicationCommands() {
                         .addStringOption((option) =>
                             option
                                 .setName("web_search_mode")
-                                .setDescription("Discordex web search mode")
+                                .setDescription("Discodex web search mode")
                                 .setRequired(false)
                                 .addChoices(
                                     ...WEB_SEARCH_MODE_VALUES.map((value) => ({
@@ -113,17 +113,17 @@ export function buildApplicationCommands() {
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("pause")
-                .setDescription("Pause Discordex processing in this thread"),
+                .setDescription("Pause Discodex processing in this thread"),
         )
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("resume")
-                .setDescription("Resume Discordex processing in this thread"),
+                .setDescription("Resume Discodex processing in this thread"),
         )
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("reset_context")
-                .setDescription("Reset stored Discordex context for this thread"),
+                .setDescription("Reset stored Discodex context for this thread"),
         );
 
     const managerCommand = new SlashCommandBuilder()
@@ -149,7 +149,7 @@ export function buildApplicationCommands() {
 
     const accessCommand = new SlashCommandBuilder()
         .setName("access")
-        .setDescription("Manage discordex admin/user roles and user policy")
+        .setDescription("Manage discodex admin/user roles and user policy")
         .addSubcommand((subcommand) =>
             subcommand
                 .setName("status")
@@ -158,12 +158,12 @@ export function buildApplicationCommands() {
         .addSubcommandGroup((group) =>
             group
                 .setName("role")
-                .setDescription("Manage discordex group roles")
+                .setDescription("Manage discodex group roles")
                 .addSubcommand((subcommand) =>
                     subcommand
                         .setName("set")
                         .setDescription(
-                            "Set mapped role for discordex admin/user group",
+                            "Set mapped role for discodex admin/user group",
                         )
                         .addStringOption((option) =>
                             option

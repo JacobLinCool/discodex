@@ -6,9 +6,9 @@ import { BotStateStore, type RunJobStatus } from "../src/core/storage/state.js";
 loadEnv();
 
 const envSchema = z.object({
-    STATE_DB_PATH: z
+    DISCODEX_STATE_DB_PATH: z
         .string()
-        .default(path.join(process.cwd(), ".data", "discordex-state.sqlite")),
+        .default(path.join(process.cwd(), ".data", "discodex-state.sqlite")),
 });
 
 type InspectOptions = {
@@ -60,7 +60,7 @@ Options:
             ) ?? [];
 
     const dbPath =
-        getArg("--db", "-d") ?? envSchema.parse(process.env).STATE_DB_PATH;
+        getArg("--db", "-d") ?? envSchema.parse(process.env).DISCODEX_STATE_DB_PATH;
 
     const limitArg = Number(getArg("--limit", "-l") ?? 30);
     const limit = Number.isFinite(limitArg)
